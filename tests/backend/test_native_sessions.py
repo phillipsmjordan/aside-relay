@@ -5,6 +5,8 @@ from tests.backend import support
 import copy
 from unittest.mock import patch
 
+import httpx
+
 from daemon import ACCOUNT_ID
 import native_sessions
 
@@ -379,6 +381,42 @@ class NativeSessionContractTests(support.IsolatedBackendTest):
                 record = {**stale, "status": status}
                 found = native_sessions.sessions.active_suspension(record)
                 self.assertEqual(found and found["kind"], expected)
+
+    async def test_answered_question_on_a_still_suspended_record_is_ignored(self):
+        # Aside fills these in the moment the answer is delivered, before the chat's status changes.
+        for field in ("response", "error", "resolvedAt"):
+            with self.subTest(field=field):
+                record = {
+                    **self.session,
+                    "status": "suspended",
+                    "suspension": {"kind": "ask-user-question", "toolCallId": "tool-1", field: {"answers": []}},
+                }
+                self.assertIsNone(native_sessions.sessions.active_suspension(record))
+        pending = {
+            **self.session,
+            "status": "suspended",
+            "suspension": {"kind": "ask-user-question", "toolCallId": "tool-1", "response": None, "resolvedAt": None},
+        }
+        self.assertEqual(native_sessions.sessions.active_suspension(pending)["toolCallId"], "tool-1")
+
+    async def test_refused_mac_app_approval_gets_aside_reason_instead_of_try_again(self):
+        waiting = {
+            **self.session,
+            "status": "suspended",
+            "suspension": {"id": "suspension-1", "kind": "approval", "toolCallId": "tool-1",
+                           "request": {"scope": {"type": "computer"}}},
+        }
+        request = httpx.Request("POST", "http://daemon/trpc/sessions.resolveSuspension")
+        refused = httpx.HTTPStatusError("Forbidden", request=request, response=httpx.Response(403, request=request))
+        calls = self.stub({"sessions.get": waiting, "sessions.resolveSuspension": refused})
+        async with support.api_client() as client:
+            response = await client.post(
+                f"/api/native/sessions/{SESSION_ID}/command",
+                json={"command": "resolve-suspension", "response": {"verdict": "allow"}},
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"], native_sessions.MAC_ONLY_APPROVAL_MESSAGE)
+        self.assertEqual([call[0] for call in calls], ["sessions.get", "sessions.resolveSuspension"])
 
     async def test_incognito_requires_empty_conversation(self):
         calls = self.stub({"sessions.get": self.session, "sessions.update": {"incognito": True}})

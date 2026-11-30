@@ -1,3 +1,5 @@
+import { MAC_ONLY_APPROVAL_MESSAGE } from './suspension.ts';
+
 export const BROWSER_CONNECTION_MESSAGE = 'Connect the Aside browser on your Mac, then try again.';
 export const GENERIC_ERROR_MESSAGE = 'Something went wrong. Please try again.';
 const RUNNING_MESSAGE = 'This conversation is already running.';
@@ -26,6 +28,7 @@ const SAFE_ERROR_MESSAGES = [
   'The response ended with an error. Please try again.',
   RUNNING_MESSAGE,
   CONNECTION_MESSAGE,
+  MAC_ONLY_APPROVAL_MESSAGE,
   'Wait for the current response to finish before compacting.',
   'Nothing to compact yet. The conversation is still short.',
   'Compaction is taking longer than expected. Check back in a minute.',

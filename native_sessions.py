@@ -19,6 +19,11 @@ router = APIRouter(prefix="/api/native/sessions")
 projects_router = APIRouter(prefix="/api/native/projects")
 
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9]{12,32}")
+# Aside's own rule: Mac app control is approved in its app on the computer, or through Remote Control.
+MAC_ONLY_APPROVAL_MESSAGE = (
+    "Aside only allows Mac app control to be approved in the Aside app on your Mac, "
+    "or through Remote Control. You can deny it here."
+)
 _SESSION_FIELDS = (
     "id", "title", "status", "createdAt", "updatedAt", "readAt", "model",
     "projectId", "parentId", "trigger", "incognito", "ephemeral", "permissionMode",
@@ -41,6 +46,9 @@ async def _call(procedure: str, value: dict, *, mutation: bool = False):
             raise HTTPException(404, "Unknown conversation.") from error
         if status == 400:
             raise HTTPException(409, "Aside rejected the request in its current state.") from error
+        if status == 403 and procedure == "sessions.resolveSuspension":
+            log.info("aside refused the response procedure=%s", procedure)
+            raise HTTPException(403, MAC_ONLY_APPROVAL_MESSAGE) from error
         log.exception("native session call failed procedure=%s", procedure)
         raise HTTPException(502, "Aside could not complete the request.") from error
     except (ConnectionError, TimeoutError, httpx.HTTPError) as error:

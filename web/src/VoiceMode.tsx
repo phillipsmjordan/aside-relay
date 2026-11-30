@@ -7,6 +7,7 @@ import { IconButton, ICON_STROKE } from './ui';
 import { tokens } from './tokens.stylex';
 import { extractSpeak, isFatalListenError, listenErrorMessage, matchOption, matchVerdict, parseVoiceIntent, setVoiceNoteOn, speakableText, splitHead, suspensionSpeech } from './speech';
 import { ApiError } from './chat';
+import { MAC_ONLY_APPROVAL_MESSAGE } from './suspension';
 import { canListen, canSpeak, listen, speak, stopSpeaking, useSpeakingKey, type ListenResult } from './voice';
 
 export const isVoiceSupported = canSpeak && canListen;
@@ -309,7 +310,7 @@ export function useVoiceMode({ chat, suspension, notify, onEdit, onOpenSession }
         notifyRef.current('That question was already answered.', 'success');
         return true;
       }
-      notifyRef.current('Could not send the answer. Use Respond on screen.', 'error');
+      notifyRef.current(error instanceof ApiError && error.status === 403 ? MAC_ONLY_APPROVAL_MESSAGE : 'Could not send the answer. Use Respond on screen.', 'error');
       return false;
     }
   }

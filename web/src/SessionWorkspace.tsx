@@ -12,6 +12,7 @@ import { SubagentIcon, subagentColors, type SubagentColor } from './SubagentIcon
 import { tokens } from './tokens.stylex';
 import { AsideIcon, ICON_STROKE } from './ui';
 import { parseContext, type ContextInfo } from './usage';
+import { isMacOnlySuspension, MAC_ONLY_APPROVAL_MESSAGE } from './suspension';
 
 const ACTIVE_POLL_INTERVAL_MS = 1_500;
 const IDLE_POLL_INTERVAL_MS = 5_000;
@@ -31,6 +32,8 @@ type WorkspaceSuspension = {
   message?: string;
   questions: WorkspaceQuestion[];
   canAlwaysAllow: boolean;
+  /** Aside refuses to take this one from the relay; only Deny works here. */
+  needsMac: boolean;
 };
 
 type WorkspaceAgent = {
@@ -78,6 +81,7 @@ export function SessionWorkspace({ chat, notify, onOpenSession, onOutputs, onSta
   const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({});
   const [customAnswer, setCustomAnswer] = useState('');
   const [isAlwaysAllowed, setAlwaysAllowed] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
   const suspensionRevisionRef = useRef(0);
   const resolvingRevisionRef = useRef<number | undefined>(undefined);
   const resolvedSuspensionsRef = useRef<Map<string, number>>(new Map());
@@ -124,6 +128,7 @@ export function SessionWorkspace({ chat, notify, onOpenSession, onOutputs, onSta
     setCustomAnswers({});
     setCustomAnswer('');
     setAlwaysAllowed(false);
+    setRefusal(undefined);
   }, [suspensionKey]);
 
   useEffect(() => {
@@ -223,9 +228,12 @@ export function SessionWorkspace({ chat, notify, onOpenSession, onOutputs, onSta
         notify('That question was already answered.', 'success');
         return;
       }
+      // Aside itself refused the answer (for example Mac app control approved from here): say so, and keep Deny available.
+      const refusedMessage = error instanceof ApiError && error.status === 403 ? error.message : undefined;
+      if (refusedMessage) setRefusal(refusedMessage);
       setState(current => current ? { ...current, suspension } : current);
       publishState({ ...optimisticState, suspension });
-      notify('Could not send the response. Try again.', 'error');
+      notify(refusedMessage ?? 'Could not send the response. Try again.', 'error');
     } finally {
       if (isCurrentCommand()) {
         resolvingRevisionRef.current = undefined;
@@ -250,7 +258,7 @@ export function SessionWorkspace({ chat, notify, onOpenSession, onOutputs, onSta
     <AnimatePresence>{panel && <Dialog key={panel} title={panel === 'agents' ? 'Agents' : panel === 'todos' ? 'Tasks' : state.suspension?.title ?? 'Session details'} onClose={() => setPanel(undefined)}>
       {panel === 'agents' && <AgentPanel agents={state.agents} onOpenSession={onOpenSession} />}
       {panel === 'todos' && <TodoPanel todos={state.todos} />}
-      {panel === 'summary' && state.suspension && <SuspensionPanel suspension={state.suspension} answers={answers} customAnswers={customAnswers} customAnswer={customAnswer} isAlwaysAllowed={isAlwaysAllowed} isResolving={isResolving} onAnswer={(id, values) => setAnswers(current => ({ ...current, [id]: values }))} onQuestionCustomAnswer={(id, value) => setCustomAnswers(current => ({ ...current, [id]: value }))} onCustomAnswer={setCustomAnswer} onAlwaysAllowed={setAlwaysAllowed} onResolve={resolve} onCancelQuestion={cancelQuestion} />}
+      {panel === 'summary' && state.suspension && <SuspensionPanel suspension={state.suspension} refusal={refusal} answers={answers} customAnswers={customAnswers} customAnswer={customAnswer} isAlwaysAllowed={isAlwaysAllowed} isResolving={isResolving} onAnswer={(id, values) => setAnswers(current => ({ ...current, [id]: values }))} onQuestionCustomAnswer={(id, value) => setCustomAnswers(current => ({ ...current, [id]: value }))} onCustomAnswer={setCustomAnswer} onAlwaysAllowed={setAlwaysAllowed} onResolve={resolve} onCancelQuestion={cancelQuestion} />}
       {panel === 'summary' && !state.suspension && <DialogDescription>{state.summary}</DialogDescription>}
     </Dialog>}</AnimatePresence>
   </aside>;
@@ -280,8 +288,10 @@ function TodoPanel({ todos }: { todos: WorkspaceTodo[] }) {
   return todos.length ? <ul {...stylex.props(styles.todoList)}>{todos.map(todo => <li key={todo.id} {...stylex.props(styles.todo)}>{todo.status === 'completed' ? <CheckCircle2 size={18} strokeWidth={ICON_STROKE} aria-hidden="true" /> : todo.status === 'in_progress' ? <CircleDot size={18} strokeWidth={ICON_STROKE} aria-hidden="true" /> : <Circle size={18} strokeWidth={ICON_STROKE} aria-hidden="true" />}<span>{todo.title}</span></li>)}</ul> : <DialogDescription>No tasks in this session.</DialogDescription>;
 }
 
-function SuspensionPanel({ suspension, answers, customAnswers, customAnswer, isAlwaysAllowed, isResolving, onAnswer, onQuestionCustomAnswer, onCustomAnswer, onAlwaysAllowed, onResolve, onCancelQuestion }: {
+function SuspensionPanel({ suspension, refusal, answers, customAnswers, customAnswer, isAlwaysAllowed, isResolving, onAnswer, onQuestionCustomAnswer, onCustomAnswer, onAlwaysAllowed, onResolve, onCancelQuestion }: {
   suspension: WorkspaceSuspension;
+  /** Aside's reason when it refused an answer. Shown in place of a button that cannot work. */
+  refusal?: string;
   answers: Record<string, string[]>;
   customAnswers: Record<string, string>;
   customAnswer: string;
@@ -294,19 +304,25 @@ function SuspensionPanel({ suspension, answers, customAnswers, customAnswer, isA
   onResolve: (response: Record<string, unknown>) => void;
   onCancelQuestion: () => void;
 }) {
+  // Aside refuses to take this one from the relay. Say so instead of offering a button that cannot work.
+  const isMacOnly = suspension.needsMac || !!refusal;
+  const macOnlyNote = isMacOnly ? <p role="alert" {...stylex.props(styles.macOnly)}>{MAC_ONLY_APPROVAL_MESSAGE}</p> : null;
   if (suspension.kind === 'action-confirmation') return <>
     {suspension.message && <DialogDescription>{suspension.message}</DialogDescription>}
+    {macOnlyNote}
     <label {...stylex.props(styles.label)}>Custom answer<textarea rows={3} maxLength={10_000} value={customAnswer} onChange={event => onCustomAnswer(event.currentTarget.value)} {...stylex.props(styles.textarea)} /></label>
     <DialogActions><Button disabled={isResolving} variant="danger" onClick={() => void onResolve({ verdict: 'cancel', instruction: customAnswer.trim() || undefined })}>{customAnswer.trim() ? 'Send instructions' : 'Cancel action'}</Button><Button disabled={isResolving} variant="primary" onClick={() => void onResolve({ verdict: 'confirm' })}>Confirm</Button></DialogActions>
   </>;
   if (suspension.kind === 'approval') return <>
     {suspension.message && <DialogDescription>{suspension.message}</DialogDescription>}
-    {suspension.canAlwaysAllow && <label {...stylex.props(styles.checkbox)}><input type="checkbox" checked={isAlwaysAllowed} onChange={event => onAlwaysAllowed(event.currentTarget.checked)} />Do not ask again for this permission</label>}
-    <DialogActions><Button disabled={isResolving} onClick={() => void onResolve({ verdict: 'deny', always: suspension.canAlwaysAllow && isAlwaysAllowed })}>Deny</Button><Button disabled={isResolving} variant="primary" onClick={() => void onResolve({ verdict: 'allow', always: suspension.canAlwaysAllow && isAlwaysAllowed })}>Allow</Button></DialogActions>
+    {macOnlyNote}
+    {!isMacOnly && suspension.canAlwaysAllow && <label {...stylex.props(styles.checkbox)}><input type="checkbox" checked={isAlwaysAllowed} onChange={event => onAlwaysAllowed(event.currentTarget.checked)} />Do not ask again for this permission</label>}
+    <DialogActions><Button disabled={isResolving} onClick={() => void onResolve({ verdict: 'deny', always: !isMacOnly && suspension.canAlwaysAllow && isAlwaysAllowed })}>Deny</Button>{!isMacOnly && <Button disabled={isResolving} variant="primary" onClick={() => void onResolve({ verdict: 'allow', always: suspension.canAlwaysAllow && isAlwaysAllowed })}>Allow</Button>}</DialogActions>
   </>;
   const isReady = suspension.questions.every(question => (answers[question.id]?.length ?? 0) > 0 || !!customAnswers[question.id]?.trim());
   return <form onSubmit={event => { event.preventDefault(); void onResolve({ answers: suspension.questions.map(question => ({ header: question.title, answer: customAnswers[question.id]?.trim() ? `custom: ${customAnswers[question.id].trim()}` : (answers[question.id] ?? []).join(', ') })) }); }}>
     {suspension.message && <DialogDescription>{suspension.message}</DialogDescription>}
+    {macOnlyNote}
     <div {...stylex.props(styles.questions)}>{suspension.questions.map(question => <fieldset key={question.id} {...stylex.props(styles.question)}><legend>{question.prompt}</legend>{question.options.map(option => {
       const selected = answers[question.id]?.includes(option.label) ?? false;
       return <label key={option.id} {...stylex.props(styles.option, selected && styles.selectedOption)}><input type={question.allowsMultiple ? 'checkbox' : 'radio'} name={question.id} value={option.id} checked={selected} onChange={() => { onQuestionCustomAnswer(question.id, ''); onAnswer(question.id, question.allowsMultiple ? selected ? (answers[question.id] ?? []).filter(label => label !== option.label) : [...answers[question.id] ?? [], option.label] : [option.label]); }} /><span><strong>{option.label}</strong>{option.description && <small>{option.description}</small>}</span>{selected && <Check size={17} strokeWidth={ICON_STROKE} aria-hidden="true" />}</label>;
@@ -358,6 +374,7 @@ function parseSuspension(value: Record<string, unknown> | undefined): WorkspaceS
     message: getText(value.message, request?.message, request?.description) ?? (kind === 'approval' ? describeApproval(request?.scope) : undefined),
     questions,
     canAlwaysAllow: !(typeof source?.taskId === 'string' && source.taskId.length > 0),
+    needsMac: isMacOnlySuspension(value),
   };
 }
 
@@ -456,6 +473,7 @@ const styles = stylex.create({
   todoList: { display: 'flex', flexDirection: 'column', gap: 2, margin: 0, padding: 0, listStyle: 'none' },
   todo: { display: 'flex', alignItems: 'flex-start', gap: 9, padding: '9px 4px', color: tokens.text, fontSize: '0.875rem', lineHeight: 1.5 },
   label: { display: 'flex', flexDirection: 'column', gap: 7, color: tokens.muted, fontSize: '0.8125rem' },
+  macOnly: { margin: '0 0 12px', padding: '10px 12px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 12, backgroundColor: tokens.canvas, color: tokens.text, fontSize: '0.8125rem', lineHeight: 1.5 },
   checkbox: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 44, color: tokens.text, fontSize: '0.8125rem' },
   textarea: { width: '100%', resize: 'vertical', minHeight: 82, padding: '10px 12px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 12, backgroundColor: tokens.canvas, color: tokens.text, fontSize: '0.9375rem', lineHeight: 1.5 },
   answerInput: { width: '100%', minHeight: 40, padding: '8px 11px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 11, backgroundColor: tokens.canvas, color: tokens.text, fontSize: '0.875rem' },

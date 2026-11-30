@@ -34,13 +34,18 @@ _dir_index_at: float = 0.0
 # --------------------------------------------------------------------- 디렉토리
 
 # Aside keeps the last question on the session record while the agent carries on after it was answered.
-# A question only counts while the chat is actually waiting, never while it is running or has stopped.
+# A question only counts while the chat is actually waiting, never while it is running or has stopped,
+# and never once the record itself says the answer was delivered.
 NOT_WAITING_STATUSES = frozenset({"running", "idle", "interrupted", "errored"})
+# Fields Aside fills in the moment an answer or a refusal is delivered.
+ANSWERED_FIELDS = ("response", "error", "resolvedAt")
 
 
 def active_suspension(record: dict) -> dict | None:
     suspension = record.get("suspension")
     if not isinstance(suspension, dict):
+        return None
+    if any(suspension.get(field) is not None for field in ANSWERED_FIELDS):
         return None
     if (record.get("status") or "") in NOT_WAITING_STATUSES:
         return None
