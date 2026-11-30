@@ -26,6 +26,7 @@
 > **Fixes**
 > - Respond dialog closes and the question disappears right after you answer it.
 > - Works with the current Aside CLI: reads its JSON `session list` output and passes `--yes` to `session delete`, so deleting chats and running status work again.
+> - When Aside refuses an answer from the relay (Mac app control can only be approved in the Aside app on the Mac, or through Remote Control), the dialog says so and offers Deny instead of a dead-end retry.
 >
 > **Tools**
 > - `scripts/update.sh`: pull upstream, rebuild the web app, restart the bridge and push to this fork.
