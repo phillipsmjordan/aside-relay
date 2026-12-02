@@ -12,7 +12,7 @@ import { DEFAULT_RECENT_CHAT_LIMIT, ICON_STROKE, SESSION_CHANGE_EVENT, BrowserIc
 import { Button } from './Button';
 import { projectSections } from './sidebarSections';
 import { PopoverMenu } from './PopoverMenu';
-import { NO_PROJECT_ID, STATUS_FILTERS, filterLabel, nativeQueryKey, nativeSessionsUrl, toggleValue } from './sidebarFilters';
+import { NO_PROJECT_ID, STATUS_FILTERS, filterLabel, nativeQueryKey, nativeSessionsUrl, pinnedVisible, toggleValue } from './sidebarFilters';
 import { useAutoRefresh } from './useAutoRefresh';
 
 const NATIVE_PAGE_SIZE = 50;
@@ -133,8 +133,8 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     return () => controller.abort();
   }, [chat.request]);
   const visibleSessions: SidebarSession[] = isExpanded
-    ? nativeSessions.filter(session => !!session.archived === (view === 'archived') && (showPinned || !session.isPinned))
-    : [...(showPinned ? pinnedSessions : []), ...recentSessions.filter(session => showPinned || !session.isPinned).slice(0, recentLimit)];
+    ? nativeSessions.filter(session => !!session.archived === (view === 'archived') && pinnedVisible(session, showPinned))
+    : [...pinnedSessions.filter(session => pinnedVisible(session, showPinned)), ...recentSessions.filter(session => pinnedVisible(session, showPinned)).slice(0, recentLimit)];
   const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
   const hasLongPressed = useRef(false);
   useEffect(() => cancelPress, []);

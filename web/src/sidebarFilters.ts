@@ -16,6 +16,11 @@ export function toggleValue(list: readonly string[], value: string): string[] {
   return list.includes(value) ? list.filter(item => item !== value) : [...list, value];
 }
 
+/** A pinned chat stays visible when pinned chats are hidden, as long as it has something unread. */
+export function pinnedVisible(session: { isPinned?: boolean; unread?: boolean }, showPinned: boolean): boolean {
+  return showPinned || !session.isPinned || !!session.unread;
+}
+
 /** What a filter button says: the "all" wording, the one name picked, or how many are picked. */
 export function filterLabel(selected: readonly string[], names: ReadonlyMap<string, string>, allLabel: string, plural: string): string {
   if (selected.length === 0) return allLabel;

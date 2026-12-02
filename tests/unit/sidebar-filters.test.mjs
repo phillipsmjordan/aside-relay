@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { NO_PROJECT_ID, filterLabel, nativeQueryKey, nativeSessionsUrl, toggleValue } from '../../web/src/sidebarFilters.ts'
+import { NO_PROJECT_ID, filterLabel, nativeQueryKey, nativeSessionsUrl, pinnedVisible, toggleValue } from '../../web/src/sidebarFilters.ts'
 
 const names = new Map([['p1', 'soapbox'], ['p2', 'personal']])
 
@@ -45,4 +45,15 @@ test('the "No project" tick becomes a noProject flag, not a project id', () => {
   const mixed = new URL(nativeSessionsUrl({ view: 'active', sort: 'newest', projectIds: ['p1', NO_PROJECT_ID], statuses: [], query: '', cursor: 0, limit: 50 }), 'http://relay').searchParams
   assert.deepEqual(mixed.getAll('projectId'), ['p1'])
   assert.equal(mixed.get('noProject'), '1')
+})
+
+test('an unread pinned chat is always shown, even with pinned hidden', () => {
+  const pinnedRead = { isPinned: true, unread: false }
+  const pinnedUnread = { isPinned: true, unread: true }
+  const plain = { isPinned: false, unread: false }
+  assert.equal(pinnedVisible(pinnedRead, true), true)
+  assert.equal(pinnedVisible(pinnedRead, false), false)
+  assert.equal(pinnedVisible(pinnedUnread, false), true)
+  assert.equal(pinnedVisible(pinnedUnread, true), true)
+  assert.equal(pinnedVisible(plain, false), true)
 })
