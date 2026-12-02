@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { filterLabel, nativeQueryKey, nativeSessionsUrl, toggleValue } from '../../web/src/sidebarFilters.ts'
+import { NO_PROJECT_ID, filterLabel, nativeQueryKey, nativeSessionsUrl, toggleValue } from '../../web/src/sidebarFilters.ts'
 
 const names = new Map([['p1', 'soapbox'], ['p2', 'personal']])
 
@@ -35,4 +35,14 @@ test('the query key changes with the set of values picked', () => {
   const base = { view: 'active', sort: 'newest', query: '' }
   assert.notEqual(nativeQueryKey({ ...base, projectIds: ['p1'], statuses: [] }), nativeQueryKey({ ...base, projectIds: ['p1', 'p2'], statuses: [] }))
   assert.notEqual(nativeQueryKey({ ...base, projectIds: [], statuses: ['idle'] }), nativeQueryKey({ ...base, projectIds: [], statuses: ['running'] }))
+})
+
+test('the "No project" tick becomes a noProject flag, not a project id', () => {
+  const url = nativeSessionsUrl({ view: 'active', sort: 'newest', projectIds: [NO_PROJECT_ID], statuses: [], query: '', cursor: 0, limit: 50 })
+  const params = new URL(url, 'http://relay').searchParams
+  assert.equal(params.get('noProject'), '1')
+  assert.equal(params.has('projectId'), false)
+  const mixed = new URL(nativeSessionsUrl({ view: 'active', sort: 'newest', projectIds: ['p1', NO_PROJECT_ID], statuses: [], query: '', cursor: 0, limit: 50 }), 'http://relay').searchParams
+  assert.deepEqual(mixed.getAll('projectId'), ['p1'])
+  assert.equal(mixed.get('noProject'), '1')
 })

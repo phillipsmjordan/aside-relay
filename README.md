@@ -6,6 +6,7 @@
 > - Pick a project when starting a new chat (picker on the empty New chat screen).
 > - The sidebar's New chat follows the current project filter; the header shows the chat's project, and the last-used project is remembered.
 > - In the sidebar's full list, the project and status filters take several values at once (tick them in a checklist), and project headings are larger.
+> - A "No project" tick filters to chats outside every project, and a Pinned checkbox hides pinned chats when unticked. Project headings are about twice the previous size.
 >
 > **Context and compaction**
 > - Context meter next to the send button: tap it for context used, Claude/Codex/Kimi/Grok subscription limits, and a Compact button.

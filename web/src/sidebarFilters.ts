@@ -8,6 +8,9 @@ export const STATUS_FILTERS = [
   { id: 'errored', label: 'Failed' },
 ] as const;
 
+/** Sentinel in the project checklist for chats that belong to no project. */
+export const NO_PROJECT_ID = '__none__';
+
 /** Adds or removes one value, keeping the order in which the rest were picked. */
 export function toggleValue(list: readonly string[], value: string): string[] {
   return list.includes(value) ? list.filter(item => item !== value) : [...list, value];
@@ -24,11 +27,12 @@ export function nativeQueryKey({ view, sort, projectIds, statuses, query }: { vi
   return [view, sort, projectIds.join(','), statuses.join(','), query.trim()].join('\n');
 }
 
-/** The relay's list endpoint takes `projectId` and `status` repeated, once per value. */
+/** The relay's list endpoint takes `projectId` and `status` repeated, once per value; the "No project" tick becomes `noProject`. */
 export function nativeSessionsUrl({ view, sort, projectIds, statuses, query, cursor, limit }: { view: 'active' | 'archived'; sort: 'newest' | 'oldest'; projectIds: readonly string[]; statuses: readonly string[]; query: string; cursor: number; limit: number }) {
   const params = new URLSearchParams({ limit: String(limit), cursor: String(cursor), archived: view === 'archived' ? 'only' : 'exclude', parent: 'root', sort });
   if (query.trim()) params.set('q', query.trim());
-  projectIds.forEach(id => params.append('projectId', id));
+  projectIds.filter(id => id !== NO_PROJECT_ID).forEach(id => params.append('projectId', id));
+  if (projectIds.includes(NO_PROJECT_ID)) params.set('noProject', '1');
   statuses.forEach(status => params.append('status', status));
   return '/api/native/sessions?' + params;
 }

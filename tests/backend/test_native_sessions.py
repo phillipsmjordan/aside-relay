@@ -418,6 +418,32 @@ class NativeSessionContractTests(support.IsolatedBackendTest):
         self.assertEqual(response.json()["detail"], native_sessions.MAC_ONLY_APPROVAL_MESSAGE)
         self.assertEqual([call[0] for call in calls], ["sessions.get", "sessions.resolveSuspension"])
 
+    async def test_no_project_filter_scans_and_keeps_only_chats_without_a_project(self):
+        def page(value, mutation=False):
+            self.native_call_calls = getattr(self, "native_call_calls", [])
+            # The daemon returns the items list itself; the relay works out the cursor.
+            return [
+                {"id": "INPROJECT00001", "title": "In project", "status": "idle", "projectId": "p1",
+                 "updatedAt": "2026-11-30T10:00:00Z"},
+                {"id": "NOPROJECT0001", "title": "No project", "status": "idle", "projectId": None,
+                 "updatedAt": "2026-11-30T09:00:00Z"},
+            ][: value.get("limit", 200)]
+
+        calls = self.stub({"sessions.listPreviewItems": page})
+        async with support.api_client() as client:
+            response = await client.get("/api/native/sessions?limit=10&noProject=true")
+        self.assertEqual(response.status_code, 200)
+        items = response.json()["items"]
+        self.assertEqual([item["id"] for item in items], ["NOPROJECT0001"])
+        # The scan runs without a project filter so chats without one are not hidden by Aside.
+        self.assertTrue(calls and "projectIds" not in calls[0][1])
+
+        calls = self.stub({"sessions.listPreviewItems": page})
+        async with support.api_client() as client:
+            both = await client.get("/api/native/sessions?limit=10&projectId=p1&noProject=true")
+        self.assertEqual([item["id"] for item in both.json()["items"]], ["INPROJECT00001", "NOPROJECT0001"])
+        self.assertTrue(calls and "projectIds" not in calls[0][1])
+
     async def test_incognito_requires_empty_conversation(self):
         calls = self.stub({"sessions.get": self.session, "sessions.update": {"incognito": True}})
         with patch("native_sessions.sessions.read_messages", return_value=([], 0)):

@@ -429,13 +429,18 @@ def parse_session_list(text: str) -> list[dict]:
     return items
 
 
+# Page size for the scan behind the "chats without a project" filter.
+_SCAN_PAGE = 200
+
+
 async def native_session_previews(*, limit: int = 50, cursor: int = 0,
                                   q: str | None = None,
                                   archived: str = "exclude",
                                   parent: str = "root",
                                   project_ids: list[str] | None = None,
                                   statuses: list[str] | None = None,
-                                  order: str = "desc") -> dict:
+                                  order: str = "desc",
+                                  include_no_project: bool = False) -> dict:
     """Aside's native session index, including full-history search and filters."""
     value = {
         "accountId": ACCOUNT_ID,
@@ -450,35 +455,59 @@ async def native_session_previews(*, limit: int = 50, cursor: int = 0,
     }
     if q:
         value["q"] = q
-    if project_ids:
+    if project_ids and not include_no_project:
         value["projectIds"] = project_ids
     if statuses:
         value["statuses"] = statuses
+    if include_no_project:
+        # Aside cannot filter to chats without a project, so scan pages here and keep the matches.
+        wanted = set(project_ids or [])
+
+        def keep(item: dict) -> bool:
+            project = item.get("projectId")
+            if not project:
+                return True
+            return project in wanted
+
+        collected: list[dict] = []
+        scan_cursor = cursor
+        for _page in range(40):
+            page = await daemon.call("sessions.listPreviewItems", {**value, "limit": _SCAN_PAGE, "cursor": scan_cursor})
+            collected.extend(item for item in page if keep(item))
+            if len(page) < _SCAN_PAGE:
+                scan_cursor = None
+                break
+            scan_cursor += len(page)
+            if len(collected) >= limit:
+                break
+        return {
+            "items": [_decorate(item) for item in collected[:limit]],
+            "nextCursor": scan_cursor,
+        }
     items = await daemon.call("sessions.listPreviewItems", value)
-    decorated = []
-    for item in items:
-        suspension = active_suspension(item)
-        suspension_kind = suspension.get("kind") if suspension else None
-        status = item.get("status") or "idle"
-        status_label = {
-            "approval": "Awaiting approval",
-            "action-confirmation": "Awaiting confirmation",
-            "ask-user-question": "Awaiting answer",
-        }.get(suspension_kind) or {
-            "running": "Running",
-            "suspended": "Waiting",
-            "interrupted": "Interrupted",
-            "errored": "Task failed",
-            "idle": "Idle",
-        }.get(status, status.capitalize())
-        decorated.append({
-            **item,
-            "statusLabel": status_label,
-            "suspensionKind": suspension_kind,
-        })
+    return {"items": [_decorate(item) for item in items],
+            "nextCursor": cursor + limit if len(items) == limit else None}
+
+
+def _decorate(item: dict) -> dict:
+    suspension = active_suspension(item)
+    suspension_kind = suspension.get("kind") if suspension else None
+    status = item.get("status") or "idle"
+    status_label = {
+        "approval": "Awaiting approval",
+        "action-confirmation": "Awaiting confirmation",
+        "ask-user-question": "Awaiting answer",
+    }.get(suspension_kind) or {
+        "running": "Running",
+        "suspended": "Waiting",
+        "interrupted": "Interrupted",
+        "errored": "Task failed",
+        "idle": "Idle",
+    }.get(status, status.capitalize())
     return {
-        "items": decorated,
-        "nextCursor": cursor + limit if len(items) == limit else None,
+        **item,
+        "statusLabel": status_label,
+        "suspensionKind": suspension_kind,
     }
 
 

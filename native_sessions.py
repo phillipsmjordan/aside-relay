@@ -75,6 +75,7 @@ async def list_native_sessions(
     archived: str = Query("exclude", pattern="^(exclude|include|only)$"),
     parent: str = Query("root", pattern="^(root|all)$"),
     project_id: list[str] | None = Query(None, alias="projectId"),
+    no_project: bool = Query(False, alias="noProject"),
     status: list[str] | None = Query(None),
     sort: str = Query("newest", pattern="^(newest|oldest)$"),
 ):
@@ -91,6 +92,7 @@ async def list_native_sessions(
         parent=parent,
         project_ids=project_id,
         statuses=status,
+        include_no_project=no_project,
         order="desc" if sort == "newest" else "asc",
     )
 
