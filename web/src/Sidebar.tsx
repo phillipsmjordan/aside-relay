@@ -4,19 +4,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { motion, useReducedMotion } from 'motion/react';
 import { Virtuoso } from 'react-virtuoso';
-import { ArrowDownUp, ChevronRight, Ellipsis, EyeOff, Grid2X2, List, Pin, Plus, Search, Settings2, X } from 'lucide-react';
+import { ArrowDownUp, Check, ChevronDown, ChevronRight, Ellipsis, EyeOff, Grid2X2, List, Pin, Plus, Search, Settings2, X } from 'lucide-react';
 import type { ChatSession, SessionSettings, UseChat } from './types';
 import type { SessionMenuTarget } from './SessionMenu';
 import { tokens } from './tokens.stylex';
 import { DEFAULT_RECENT_CHAT_LIMIT, ICON_STROKE, SESSION_CHANGE_EVENT, BrowserIcon, IconButton, styles as ui } from './ui';
 import { Button } from './Button';
 import { projectSections } from './sidebarSections';
+import { PopoverMenu } from './PopoverMenu';
+import { STATUS_FILTERS, filterLabel, nativeQueryKey, nativeSessionsUrl, toggleValue } from './sidebarFilters';
 import { useAutoRefresh } from './useAutoRefresh';
 
 const NATIVE_PAGE_SIZE = 50;
 const NATIVE_REFRESH_INTERVAL_MS = 5_000;
 type Project = { id: string; name: string };
-type StatusFilter = '' | 'running' | 'suspended' | 'idle' | 'interrupted' | 'errored';
 type SidebarSession = ChatSession & { archived?: boolean; projectId?: string; statusLabel?: string; suspensionKind?: string };
 type SidebarRow = { kind: 'heading'; group: string } | { kind: 'session'; session: SidebarSession } | { kind: 'more' };
 
@@ -47,8 +48,10 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
   const [view, setView] = useState<'active' | 'archived'>('active');
   const [layout, setLayout] = useState<'list' | 'card'>('list');
   const [sort, setSort] = useState<'newest' | 'oldest'>('newest');
-  const [projectId, setProjectId] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('');
+  const [projectIds, setProjectIds] = useState<string[]>([]);
+  const [statuses, setStatuses] = useState<string[]>([]);
+  // Which filter checklist is open, and the button it hangs from.
+  const [filterMenu, setFilterMenu] = useState<{ kind: 'project' | 'status'; anchor: HTMLElement }>();
   const [nativeSessions, setNativeSessions] = useState<SidebarSession[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -64,7 +67,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
   const loadMoreControllerRef = useRef<AbortController | undefined>(undefined);
   chatSessionsRef.current = chat.sessions;
   nativeSessionsRef.current = nativeSessions;
-  const activeQuery = nativeQueryKey({ view, sort, projectId, status: statusFilter, query: chat.searchQuery });
+  const activeQuery = nativeQueryKey({ view, sort, projectIds, statuses, query: chat.searchQuery });
   activeQueryRef.current = activeQuery;
   const isExpanded = isShowingAll || !!chat.searchQuery.trim();
   const pinnedSessions = chat.sessions.filter(session => !session.archived && session.isPinned);
@@ -80,19 +83,19 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
       let cursor = 0; let next: number | null = 0; const items: SidebarSession[] = [];
       while (next != null && items.length < targetCount) {
         const limit = Math.min(200, targetCount - items.length);
-        const response = await chat.request(nativeSessionsUrl({ view, sort, projectId, status: statusFilter, query: chat.searchQuery, cursor, limit }), { cache: 'no-store', signal });
+        const response = await chat.request(nativeSessionsUrl({ view, sort, projectIds, statuses, query: chat.searchQuery, cursor, limit }), { cache: 'no-store', signal });
         const result = readNativePage(await response.json(), view === 'archived');
         items.push(...result.items); next = result.nextCursor; cursor = result.nextCursor ?? cursor;
       }
       if (!signal.aborted) { setNativeSessions(items.map(item => ({ ...item, ...pendingSettingsRef.current.get(item.id) }))); setNextCursor(next); }
     } catch {
       if (signal.aborted) return;
-      const canUseFallback = view === 'active' && !projectId && !statusFilter && !chat.searchQuery.trim();
+      const canUseFallback = view === 'active' && !projectIds.length && !statuses.length && !chat.searchQuery.trim();
       setNativeError(!canUseFallback);
       setNativeSessions(canUseFallback ? chatSessionsRef.current : []);
       setNextCursor(null);
     } finally { if (!signal.aborted) setLoadingNative(false); }
-  }, [activeQuery, chat.request, chat.searchQuery, chatSessionsRevision, isExpanded, projectId, refreshRevision, sort, statusFilter, view]);
+  }, [activeQuery, chat.request, chat.searchQuery, chatSessionsRevision, isExpanded, projectIds, refreshRevision, sort, statuses, view]);
   useAutoRefresh(loadNative, NATIVE_REFRESH_INTERVAL_MS, isExpanded);
   useEffect(() => {
     loadMoreControllerRef.current?.abort();
@@ -140,7 +143,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     loadMoreControllerRef.current = controller;
     setLoadingMoreNative(true);
     try {
-      const response = await chat.request(nativeSessionsUrl({ view, sort, projectId, status: statusFilter, query: chat.searchQuery, cursor: nextCursor, limit: NATIVE_PAGE_SIZE }), { cache: 'no-store', signal: controller.signal });
+      const response = await chat.request(nativeSessionsUrl({ view, sort, projectIds, statuses, query: chat.searchQuery, cursor: nextCursor, limit: NATIVE_PAGE_SIZE }), { cache: 'no-store', signal: controller.signal });
       const result = readNativePage(await response.json(), view === 'archived');
       if (controller.signal.aborted || activeQueryRef.current !== queryKey) return;
       setNativeSessions(current => [...current, ...result.items.filter(item => !current.some(existing => existing.id === item.id)).map(item => ({ ...item, ...pendingSettingsRef.current.get(item.id) }))]);
@@ -164,6 +167,8 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     ...section.sessions.map(session => ({ kind: 'session' as const, session })),
   ]);
   if (isExpanded && (nextCursor != null || isLoadingMoreNative)) rows.push({ kind: 'more' });
+  const projectNames = new Map(projects.map(project => [project.id, project.name]));
+  const statusNames = new Map(STATUS_FILTERS.map(status => [status.id, status.label]));
   return <aside {...stylex.props(styles.sidebar)} aria-label="Conversations" onPointerDown={event => {
     cancelPress(); hasLongPressed.current = false;
     if (event.button !== 0 || !event.isPrimary) return;
@@ -179,15 +184,17 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     event.preventDefault(); onMenu(target);
   }}>
     <div {...stylex.props(styles.top)}><span {...stylex.props(styles.brand)}><img src="/icons/mark.svg" width={24} height={24} alt="" aria-hidden="true" />{APP_NAME}</span>{isDrawer && <IconButton label="Close conversations" onClick={onClose}><X size={22} strokeWidth={ICON_STROKE} /></IconButton>}</div>
-    <div {...stylex.props(styles.newChatRow)}><button {...stylex.props(styles.newChat)} onClick={() => onNew(projectId || undefined)}><Plus size={20} strokeWidth={ICON_STROKE} />New chat</button>{onNewIncognito && <IconButton label="New incognito chat" onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}</div>
+    <div {...stylex.props(styles.newChatRow)}><button {...stylex.props(styles.newChat)} onClick={() => onNew(projectIds.length === 1 ? projectIds[0] : undefined)}><Plus size={20} strokeWidth={ICON_STROKE} />New chat</button>{onNewIncognito && <IconButton label="New incognito chat" onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}</div>
     <div {...stylex.props(styles.search)}><Search size={17} strokeWidth={ICON_STROKE} /><input aria-label="Search conversations" placeholder="Search" value={chat.searchQuery} onChange={event => chat.setSearchQuery(event.target.value)} {...stylex.props(styles.searchInput)} />{chat.searchQuery && <button {...stylex.props(styles.clear)} aria-label="Clear search" onClick={() => chat.setSearchQuery('')}><X size={16} /></button>}</div>
     {isShowingAll && <div {...stylex.props(styles.controls)}>
       <div {...stylex.props(styles.segment)}><button type="button" aria-pressed={view === 'active'} {...stylex.props(styles.control, view === 'active' && styles.activeControl)} onClick={() => setView('active')}>Chats</button><button type="button" aria-pressed={view === 'archived'} {...stylex.props(styles.control, view === 'archived' && styles.activeControl)} onClick={() => setView('archived')}><span>Archive</span></button></div>
-      <select aria-label="Filter by project" value={projectId} {...stylex.props(styles.projectFilter)} onChange={event => setProjectId(event.target.value)}><option value="">All projects</option>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select>
-      <select aria-label="Filter by status" value={statusFilter} {...stylex.props(styles.projectFilter)} onChange={event => setStatusFilter(event.target.value as StatusFilter)}><option value="">All statuses</option><option value="running">Running</option><option value="suspended">Needs attention</option><option value="idle">Completed</option><option value="interrupted">Interrupted</option><option value="errored">Failed</option></select>
       <IconButton label={sort === 'newest' ? 'Newest first' : 'Oldest first'} onClick={() => setSort(current => current === 'newest' ? 'oldest' : 'newest')}><ArrowDownUp size={17} strokeWidth={ICON_STROKE} /></IconButton>
       <IconButton label={layout === 'list' ? 'Card view' : 'List view'} onClick={() => setLayout(current => current === 'list' ? 'card' : 'list')}>{layout === 'list' ? <Grid2X2 size={17} strokeWidth={ICON_STROKE} /> : <List size={17} strokeWidth={ICON_STROKE} />}</IconButton>
+      <div {...stylex.props(styles.filterBreak)} />
+      <button type="button" aria-label="Filter by project" aria-haspopup="menu" aria-expanded={filterMenu?.kind === 'project'} {...stylex.props(styles.projectFilter, styles.filterButton, projectIds.length > 0 && styles.filterActive)} onClick={event => setFilterMenu({ kind: 'project', anchor: event.currentTarget })}><span {...stylex.props(styles.filterLabel)}>{filterLabel(projectIds, projectNames, 'All projects', 'projects')}</span><ChevronDown size={14} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
+      <button type="button" aria-label="Filter by status" aria-haspopup="menu" aria-expanded={filterMenu?.kind === 'status'} {...stylex.props(styles.projectFilter, styles.filterButton, statuses.length > 0 && styles.filterActive)} onClick={event => setFilterMenu({ kind: 'status', anchor: event.currentTarget })}><span {...stylex.props(styles.filterLabel)}>{filterLabel(statuses, statusNames, 'All statuses', 'statuses')}</span><ChevronDown size={14} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
     </div>}
+    {filterMenu && <FilterMenu kind={filterMenu.kind} anchor={filterMenu.anchor} selected={filterMenu.kind === 'project' ? projectIds : statuses} options={filterMenu.kind === 'project' ? projects.map(project => ({ id: project.id, label: project.name })) : STATUS_FILTERS} allLabel={filterMenu.kind === 'project' ? 'All projects' : 'All statuses'} onClear={() => filterMenu.kind === 'project' ? setProjectIds([]) : setStatuses([])} onToggle={id => filterMenu.kind === 'project' ? setProjectIds(current => toggleValue(current, id)) : setStatuses(current => toggleValue(current, id))} onClose={() => setFilterMenu(undefined)} />}
     <div {...stylex.props(styles.list)}>
       {rows.length > 0 && <Virtuoso data={rows} initialItemCount={12} defaultItemHeight={layout === 'card' ? 76 : 50} increaseViewportBy={150} style={{ height: '100%' }} computeItemKey={(_, row) => row.kind === 'heading' ? row.group : row.kind === 'more' ? 'load-more' : row.session.id} components={recentSessionListComponents} itemContent={(_, row) => {
         if (row.kind === 'heading') return <h2 {...stylex.props(styles.group)}>{row.group}</h2>;
@@ -200,25 +207,27 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
           <button type="button" {...stylex.props(styles.options)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
         </div>;
       }} />}
-      {!rows.length && <p role="status" {...stylex.props(styles.empty)}>{isLoadingNative ? 'Loading conversations…' : nativeError ? 'Could not load conversations.' : chat.isLoadingSessions ? 'Loading conversations…' : chat.authError ? 'Connect in Settings to see your conversations.' : chat.searchQuery ? 'No matching conversations' : view === 'archived' ? 'No archived conversations.' : 'Your conversations will appear here.'}</p>}
+      {!rows.length && <p role="status" {...stylex.props(styles.empty)}>{isLoadingNative ? 'Loading conversations…' : nativeError ? 'Could not load conversations.' : chat.isLoadingSessions ? 'Loading conversations…' : chat.authError ? 'Connect in Settings to see your conversations.' : chat.searchQuery || projectIds.length > 0 || statuses.length > 0 ? 'No matching conversations' : view === 'archived' ? 'No archived conversations.' : 'Your conversations will appear here.'}</p>}
     </div>
-    {!chat.searchQuery.trim() && (isShowingAll || recentSessions.length > recentLimit || chat.hasMore) && <Button {...stylex.props(styles.showAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></Button>}
+    {!chat.searchQuery.trim() && (isShowingAll || recentSessions.length > recentLimit || chat.hasMore) && <Button {...stylex.props(styles.showAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectIds([]); setStatuses([]); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></Button>}
     <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>
   </aside>;
 }
 
 const recentSessionListComponents = {};
 
-function nativeQueryKey({ view, sort, projectId, status, query }: { view: 'active' | 'archived'; sort: 'newest' | 'oldest'; projectId: string; status: StatusFilter; query: string }) {
-  return [view, sort, projectId, status, query.trim()].join('\n');
-}
-
-function nativeSessionsUrl({ view, sort, projectId, status, query, cursor, limit }: { view: 'active' | 'archived'; sort: 'newest' | 'oldest'; projectId: string; status: StatusFilter; query: string; cursor: number; limit: number }) {
-  const params = new URLSearchParams({ limit: String(limit), cursor: String(cursor), archived: view === 'archived' ? 'only' : 'exclude', parent: 'root', sort });
-  if (query.trim()) params.set('q', query.trim());
-  if (projectId) params.append('projectId', projectId);
-  if (status) params.append('status', status);
-  return '/api/native/sessions?' + params;
+// A checklist for one filter: tick several values, or pick the "all" line to clear it.
+function FilterMenu({ kind, anchor, selected, options, allLabel, onClear, onToggle, onClose }: {
+  kind: 'project' | 'status'; anchor: HTMLElement; selected: readonly string[]; options: ReadonlyArray<{ id: string; label: string }>; allLabel: string;
+  onClear: () => void; onToggle: (id: string) => void; onClose: () => void;
+}) {
+  return <PopoverMenu anchor={anchor} label={kind === 'project' ? 'Filter by project' : 'Filter by status'} onClose={onClose}>
+    <button type="button" role="menuitemcheckbox" aria-checked={selected.length === 0} {...stylex.props(styles.filterItem)} onClick={onClear}><span {...stylex.props(styles.filterItemName)}>{allLabel}</span>{selected.length === 0 && <Check size={18} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.filterCheck)} />}</button>
+    {options.map(option => {
+      const checked = selected.includes(option.id);
+      return <button key={option.id} type="button" role="menuitemcheckbox" aria-checked={checked} {...stylex.props(styles.filterItem)} onClick={() => onToggle(option.id)}><span {...stylex.props(styles.filterItemName)}>{option.label}</span>{checked && <Check size={18} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.filterCheck)} />}</button>;
+    })}
+  </PopoverMenu>;
 }
 
 function readNativePage(value: unknown, isArchived: boolean) {
@@ -259,11 +268,19 @@ const styles = stylex.create({
   clear: { display: 'flex', alignItems: 'center', justifyContent: 'center', borderWidth: 0, color: tokens.muted, backgroundColor: 'transparent', minWidth: 32, minHeight: 44 },
   list: { flex: 1, overflow: 'hidden', minHeight: 0, padding: '0 14px 16px', overscrollBehavior: 'contain' },
   controls: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, padding: '0 14px 10px', flexShrink: 0 },
-  segment: { display: 'flex', minWidth: 0, flexBasis: '100%', padding: 2, borderRadius: 12, backgroundColor: tokens.canvas },
+  // First line: the view switch and the two small buttons. The filters take the line below, where their labels fit.
+  segment: { display: 'flex', flex: 1, minWidth: 0, padding: 2, borderRadius: 12, backgroundColor: tokens.canvas },
+  filterBreak: { flexBasis: '100%', height: 0 },
   control: { minHeight: 36, flex: 1, minWidth: 0, padding: '0 8px', borderWidth: 0, borderRadius: 10, color: tokens.muted, backgroundColor: 'transparent', fontSize: '0.75rem' },
   activeControl: { color: tokens.text, backgroundColor: tokens.hover },
   projectFilter: { flex: 1, minWidth: 0, height: 36, padding: '0 8px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 10, backgroundColor: tokens.canvas, color: tokens.text, fontFamily: tokens.font, fontSize: '0.75rem' },
-  group: { minHeight: 50, margin: 0, padding: '20px 12px 7px', fontSize: '0.75rem', color: tokens.muted, fontWeight: 500 },
+  filterButton: { display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, cursor: 'pointer', textAlign: 'left', whiteSpace: 'nowrap' },
+  filterActive: { borderColor: tokens.primary, color: tokens.primary },
+  filterLabel: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' },
+  filterItem: { display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, width: '100%', padding: '10px 12px', borderWidth: 0, borderRadius: 14, textAlign: 'left', color: tokens.text, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, fontSize: '0.875rem', lineHeight: 1.4 },
+  filterItemName: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  filterCheck: { color: tokens.primary, flexShrink: 0 },
+  group: { minHeight: 52, margin: 0, padding: '20px 12px 8px', fontSize: '0.9375rem', lineHeight: 1.3, letterSpacing: '-.01em', color: tokens.text, fontWeight: 600 },
   session: { display: 'flex', alignItems: 'center', minWidth: 0, borderRadius: 12, marginBottom: 2, backgroundColor: { default: 'transparent', ':hover': tokens.hover } },
   card: { minHeight: 68, marginBottom: 8, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: tokens.canvas },
   selected: { backgroundColor: tokens.hover },
