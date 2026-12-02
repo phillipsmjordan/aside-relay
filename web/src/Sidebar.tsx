@@ -4,13 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { motion, useReducedMotion } from 'motion/react';
 import { Virtuoso } from 'react-virtuoso';
-import { ArrowDownUp, Check, ChevronDown, ChevronRight, Ellipsis, EyeOff, Grid2X2, List, Pin, Plus, Search, Settings2, X } from 'lucide-react';
+import { ArrowDownUp, CalendarClock, Check, ChevronDown, ChevronRight, Ellipsis, EyeOff, Grid2X2, List, Pin, Plus, Search, Settings2, X } from 'lucide-react';
 import type { ChatSession, SessionSettings, UseChat } from './types';
 import type { SessionMenuTarget } from './SessionMenu';
 import { tokens } from './tokens.stylex';
 import { DEFAULT_RECENT_CHAT_LIMIT, ICON_STROKE, SESSION_CHANGE_EVENT, BrowserIcon, IconButton, styles as ui } from './ui';
 import { Button } from './Button';
 import { projectSections } from './sidebarSections';
+import { routinesBySession } from './routines';
 import { PopoverMenu } from './PopoverMenu';
 import { NO_PROJECT_ID, STATUS_FILTERS, filterLabel, nativeQueryKey, nativeSessionsUrl, pinnedVisible, toggleValue } from './sidebarFilters';
 import { useAutoRefresh } from './useAutoRefresh';
@@ -52,6 +53,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
   const [projectIds, setProjectIds] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [showPinned, setShowPinned] = useState(() => { try { return localStorage.getItem(SHOW_PINNED_KEY) !== '0'; } catch { return true; } });
+  const [routineCounts, setRoutineCounts] = useState<Map<string, { total: number; active: number }>>(new Map());
   // Which filter checklist is open, and the button it hangs from.
   const [filterMenu, setFilterMenu] = useState<{ kind: 'project' | 'status'; anchor: HTMLElement }>();
   const [nativeSessions, setNativeSessions] = useState<SidebarSession[]>([]);
@@ -127,6 +129,15 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     window.addEventListener(SESSION_CHANGE_EVENT, refresh);
     return () => window.removeEventListener(SESSION_CHANGE_EVENT, refresh);
   }, []);
+  useEffect(() => {
+    if (!chat.isReady || chat.authError) return;
+    const controller = new AbortController();
+    void chat.request('/api/native/workspace/routines', { cache: 'no-store', signal: controller.signal })
+      .then(response => response.json())
+      .then(value => { if (!controller.signal.aborted) setRoutineCounts(routinesBySession(value)); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [chat.request, chat.isReady, chat.authError, refreshRevision]);
   useEffect(() => {
     const controller = new AbortController();
     void chat.request('/api/native/projects', { cache: 'no-store', signal: controller.signal }).then(response => response.json()).then(value => { if (!controller.signal.aborted) setProjects(parseProjects(value).filter(project => !project.archivedAt)); }).catch(() => undefined);
@@ -205,10 +216,11 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
         if (row.kind === 'heading') return <h2 {...stylex.props(styles.group)}>{row.group}</h2>;
         if (row.kind === 'more') return <Button {...stylex.props(styles.more)} disabled={isLoadingMoreNative} onClick={() => { void loadMoreNative(); }}>{isLoadingMoreNative ? 'Loading…' : 'Show more'}<ChevronRight size={16} /></Button>;
         const session = row.session;
+        const routineBadge = routineCounts.get(session.id);
         const isRunning = session.status === 'running' || session.id === chat.sessionId && chat.isRunning;
         const needsAttention = !!session.suspensionKind || session.status === 'suspended' || session.status === 'waiting';
         return <div {...stylex.props(styles.session, layout === 'card' && styles.card, session.id === chat.sessionId && styles.selected)}>
-          <button data-session-id={session.id} {...stylex.props(styles.sessionButton, layout === 'card' && styles.cardButton)} title={session.statusLabel ? `${session.title || 'Untitled conversation'} · ${session.statusLabel}` : session.title || 'Untitled conversation'} aria-current={session.id === chat.sessionId ? 'page' : undefined} onClick={() => onOpen(session.id)}><span {...stylex.props(styles.sessionCopy)}><span {...stylex.props(styles.sessionTitle)}>{session.title || 'Untitled conversation'}</span>{layout === 'card' && session.statusLabel && <span {...stylex.props(styles.statusLabel)}>{session.statusLabel}</span>}</span>{session.isPinned && <Pin {...stylex.props(styles.pin)} size={13} strokeWidth={ICON_STROKE} aria-label="Pinned" />}{isRunning ? <span {...stylex.props(styles.status)} role="img" aria-label="Running"><motion.span {...stylex.props(styles.spinner)} aria-hidden="true" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></span> : needsAttention ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Needs attention'}><span {...stylex.props(styles.attention)} /></span> : session.status === 'errored' ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Task failed'}><span {...stylex.props(styles.failed)} /></span> : session.unread && session.id !== chat.sessionId ? <span {...stylex.props(styles.status)} role="img" aria-label="Unread"><span {...stylex.props(styles.indicator)} /></span> : undefined}</button>
+          <button data-session-id={session.id} {...stylex.props(styles.sessionButton, layout === 'card' && styles.cardButton)} title={session.statusLabel ? `${session.title || 'Untitled conversation'} · ${session.statusLabel}` : session.title || 'Untitled conversation'} aria-current={session.id === chat.sessionId ? 'page' : undefined} onClick={() => onOpen(session.id)}><span {...stylex.props(styles.sessionCopy)}><span {...stylex.props(styles.sessionTitle)}>{session.title || 'Untitled conversation'}</span>{layout === 'card' && session.statusLabel && <span {...stylex.props(styles.statusLabel)}>{session.statusLabel}</span>}</span>{session.isPinned && <Pin {...stylex.props(styles.pin)} size={13} strokeWidth={ICON_STROKE} aria-label="Pinned" />}{routineBadge && <CalendarClock role="img" aria-label={routineBadge.active > 0 ? `${routineBadge.total} routine${routineBadge.total > 1 ? 's' : ''}, ${routineBadge.active} active` : `${routineBadge.total} routine${routineBadge.total > 1 ? 's' : ''}, paused`} {...stylex.props(styles.routineMark, routineBadge.active > 0 && styles.routineMarkActive)} size={13} strokeWidth={ICON_STROKE} />}{isRunning ? <span {...stylex.props(styles.status)} role="img" aria-label="Running"><motion.span {...stylex.props(styles.spinner)} aria-hidden="true" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></span> : needsAttention ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Needs attention'}><span {...stylex.props(styles.attention)} /></span> : session.status === 'errored' ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Task failed'}><span {...stylex.props(styles.failed)} /></span> : session.unread && session.id !== chat.sessionId ? <span {...stylex.props(styles.status)} role="img" aria-label="Unread"><span {...stylex.props(styles.indicator)} /></span> : undefined}</button>
           <button type="button" {...stylex.props(styles.options)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
         </div>;
       }} />}
@@ -299,6 +311,8 @@ const styles = stylex.create({
   statusLabel: { fontSize: '0.6875rem', color: tokens.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
   options: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 44, flexShrink: 0, borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted },
   pin: { color: tokens.primary, flexShrink: 0 },
+  routineMark: { color: tokens.muted, flexShrink: 0 },
+  routineMarkActive: { color: tokens.primary },
   status: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0 },
   spinner: { width: '100%', height: '100%', borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.primary, borderTopColor: 'transparent' },
   indicator: { width: 6, height: 6, borderRadius: '50%', backgroundColor: tokens.primary, flexShrink: 0 },

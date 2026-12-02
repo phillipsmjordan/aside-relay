@@ -79,6 +79,19 @@ export function parseRoutines(value: unknown): RoutineInfo[] {
   });
 }
 
+/** Groups routines by the chat that started them, with how many are still active. */
+export function routinesBySession(value: unknown): Map<string, { total: number; active: number }> {
+  const map = new Map<string, { total: number; active: number }>();
+  for (const routine of parseRoutines(value)) {
+    if (!routine.parentSessionId) continue;
+    const entry = map.get(routine.parentSessionId) ?? { total: 0, active: 0 };
+    entry.total += 1;
+    if (routine.status === 'active') entry.active += 1;
+    map.set(routine.parentSessionId, entry);
+  }
+  return map;
+}
+
 export function parseRuns(value: unknown): RoutineRun[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap(item => {

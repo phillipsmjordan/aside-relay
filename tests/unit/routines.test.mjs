@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { describeSchedule, formatWhen, parseRoutines, parseRuns, routineStatusLabel, runStatusLabel } from '../../web/src/routines.ts'
+import { describeSchedule, formatWhen, parseRoutines, parseRuns, routineStatusLabel, routinesBySession, runStatusLabel } from '../../web/src/routines.ts'
 
 test('schedules are described in plain words', () => {
   assert.equal(describeSchedule('DTSTART;TZID=America/New_York:20261120T090000\nRRULE:FREQ=DAILY'), 'Daily at 9:00 AM')
@@ -29,4 +29,19 @@ test('routine and run payloads are parsed defensively', () => {
   assert.equal(routines[0].model, 'haiku')
   assert.deepEqual(parseRuns([{ id: 'a', createdAt: '2026-11-18T10:00:00Z', status: 'idle' }, { id: 'b', createdAt: '2026-11-19T10:00:00Z', status: 'errored', unread: true }]).map(run => run.id), ['b', 'a'])
   assert.deepEqual(parseRoutines('nope'), [])
+})
+
+test('routines group by the chat that started them, with the active count', () => {
+  const list = [
+    { id: 'r1', name: 'Upstream check', status: 'active', parentSessionId: 'CHATAAA11111' },
+    { id: 'r2', name: 'Daily bill', status: 'paused', parentSessionId: 'CHATBBB22222' },
+    { id: 'r3', name: 'Second one', status: 'active', parentSessionId: 'CHATAAA11111' },
+    { id: 'r4', name: 'No parent', status: 'active', parentSessionId: '' },
+  ]
+  const map = routinesBySession(list)
+  assert.deepEqual(map.get('CHATAAA11111'), { total: 2, active: 2 })
+  assert.deepEqual(map.get('CHATBBB22222'), { total: 1, active: 0 })
+  assert.equal(map.size, 2)
+  assert.equal(routinesBySession('nope').size, 0)
+  assert.equal(routinesBySession([]).size, 0)
 })
