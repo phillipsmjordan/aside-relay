@@ -47,13 +47,18 @@ test('the "No project" tick becomes a noProject flag, not a project id', () => {
   assert.equal(mixed.get('noProject'), '1')
 })
 
-test('an unread pinned chat is always shown, even with pinned hidden', () => {
+test('a running or unread pinned chat is always shown, even with pinned hidden', () => {
   const pinnedRead = { isPinned: true, unread: false }
   const pinnedUnread = { isPinned: true, unread: true }
+  const pinnedRunning = { isPinned: true, unread: false, status: 'running' }
+  const pinnedIdle = { isPinned: true, unread: false, status: 'idle' }
   const plain = { isPinned: false, unread: false }
   assert.equal(pinnedVisible(pinnedRead, true), true)
   assert.equal(pinnedVisible(pinnedRead, false), false)
   assert.equal(pinnedVisible(pinnedUnread, false), true)
   assert.equal(pinnedVisible(pinnedUnread, true), true)
+  assert.equal(pinnedVisible(pinnedRunning, false), true)
+  assert.equal(pinnedVisible(pinnedRunning, true), true)
+  assert.equal(pinnedVisible(pinnedIdle, false), false)
   assert.equal(pinnedVisible(plain, false), true)
 })
