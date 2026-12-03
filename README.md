@@ -5,7 +5,7 @@
 > **New chats and projects**
 > - Pick a project when starting a new chat (picker on the empty New chat screen).
 > - The sidebar's New chat follows the current project filter; the header shows the chat's project, and the last-used project is remembered.
-> - In the sidebar's full list, the project and status filters take several values at once (tick them in a checklist), and project headings are larger.
+> - The sidebar is always the full conversation list (no Show all), with the project and status filters taking several values at once (tick them in a checklist). Project headings are about twice the previous size.
 > - A "No project" tick filters to chats outside every project, and a Pinned checkbox hides pinned chats when unticked (unread ones always stay). Project headings are about twice the previous size.
 > - Chats that started a routine show a small calendar in the sidebar: orange while a routine is active, grey when paused. Hover shows the count.
 >

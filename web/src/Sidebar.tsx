@@ -8,7 +8,7 @@ import { ArrowDownUp, CalendarClock, Check, ChevronDown, ChevronRight, Ellipsis,
 import type { ChatSession, SessionSettings, UseChat } from './types';
 import type { SessionMenuTarget } from './SessionMenu';
 import { tokens } from './tokens.stylex';
-import { DEFAULT_RECENT_CHAT_LIMIT, ICON_STROKE, SESSION_CHANGE_EVENT, BrowserIcon, IconButton, styles as ui } from './ui';
+import { ICON_STROKE, SESSION_CHANGE_EVENT, BrowserIcon, IconButton, styles as ui } from './ui';
 import { Button } from './Button';
 import { projectSections } from './sidebarSections';
 import { routinesBySession } from './routines';
@@ -27,26 +27,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
   chat: UseChat; isDrawer?: boolean; onClose?: () => void; onNew: (projectId?: string) => void; onNewIncognito?: () => void; onOpen: (id: string) => void; onSettings: () => void; onBrowser: () => void; onMenu: (target: SessionMenuTarget) => void;
 }) {
   const shouldReduceMotion = useReducedMotion();
-  const [isShowingAll, setShowingAll] = useState(false);
-  const [recentLimit, setRecentLimit] = useState(DEFAULT_RECENT_CHAT_LIMIT);
-  useEffect(() => {
-    if (!chat.isReady || chat.authError) return;
-    const controller = new AbortController();
-    let generation = 0;
-    async function refreshPreference() {
-      const currentGeneration = ++generation;
-      try {
-        const response = await chat.request('/api/native/workspace/preferences', { signal: controller.signal });
-        const value: unknown = await response.json();
-        const preference = typeof value === 'object' && value !== null ? Reflect.get(value, 'sidebarRecentChatLimit') : undefined;
-        const limit = typeof preference === 'string' ? Number(preference) : preference;
-        if (currentGeneration === generation && typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 1 && limit <= 50) setRecentLimit(limit);
-      } catch { /* Preserve the last known preference while disconnected. */ }
-    }
-    void refreshPreference();
-    window.addEventListener('aside:preferences-changed', refreshPreference);
-    return () => { controller.abort(); window.removeEventListener('aside:preferences-changed', refreshPreference); };
-  }, [chat.request, chat.isReady, chat.authError]);
+  // The sidebar is always the full list; there is no recent-chats mode.
   const [view, setView] = useState<'active' | 'archived'>('active');
   const [layout, setLayout] = useState<'list' | 'card'>('list');
   const [sort, setSort] = useState<'newest' | 'oldest'>('newest');
@@ -73,12 +54,8 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
   nativeSessionsRef.current = nativeSessions;
   const activeQuery = nativeQueryKey({ view, sort, projectIds, statuses, query: chat.searchQuery });
   activeQueryRef.current = activeQuery;
-  const isExpanded = isShowingAll || !!chat.searchQuery.trim();
-  const pinnedSessions = chat.sessions.filter(session => !session.archived && session.isPinned);
-  const recentSessions = chat.sessions.filter(session => !session.archived && !session.isPinned);
   const chatSessionsRevision = chat.sessions.map(session => `${session.id}:${session.status}:${Number(session.unread)}:${session.mtime}`).join('|');
   const loadNative = useCallback(async (signal: AbortSignal) => {
-    if (!isExpanded) return;
     setLoadingNative(true); setNativeError(false);
     try {
       const queryKey = activeQuery;
@@ -99,8 +76,8 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
       setNativeSessions(canUseFallback ? chatSessionsRef.current : []);
       setNextCursor(null);
     } finally { if (!signal.aborted) setLoadingNative(false); }
-  }, [activeQuery, chat.request, chat.searchQuery, chatSessionsRevision, isExpanded, projectIds, refreshRevision, sort, statuses, view]);
-  useAutoRefresh(loadNative, NATIVE_REFRESH_INTERVAL_MS, isExpanded);
+  }, [activeQuery, chat.request, chat.searchQuery, chatSessionsRevision, projectIds, refreshRevision, sort, statuses, view]);
+  useAutoRefresh(loadNative, NATIVE_REFRESH_INTERVAL_MS, true);
   useEffect(() => {
     loadMoreControllerRef.current?.abort();
     loadMoreControllerRef.current = undefined;
@@ -143,9 +120,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     void chat.request('/api/native/projects', { cache: 'no-store', signal: controller.signal }).then(response => response.json()).then(value => { if (!controller.signal.aborted) setProjects(parseProjects(value).filter(project => !project.archivedAt)); }).catch(() => undefined);
     return () => controller.abort();
   }, [chat.request]);
-  const visibleSessions: SidebarSession[] = isExpanded
-    ? nativeSessions.filter(session => !!session.archived === (view === 'archived') && pinnedVisible(session, showPinned))
-    : [...pinnedSessions.filter(session => pinnedVisible(session, showPinned)), ...recentSessions.filter(session => pinnedVisible(session, showPinned)).slice(0, recentLimit)];
+  const visibleSessions: SidebarSession[] = nativeSessions.filter(session => !!session.archived === (view === 'archived') && pinnedVisible(session, showPinned));
   const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
   const hasLongPressed = useRef(false);
   useEffect(() => cancelPress, []);
@@ -181,7 +156,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     { kind: 'heading' as const, group: section.title },
     ...section.sessions.map(session => ({ kind: 'session' as const, session })),
   ]);
-  if (isExpanded && (nextCursor != null || isLoadingMoreNative)) rows.push({ kind: 'more' });
+  if (nextCursor != null || isLoadingMoreNative) rows.push({ kind: 'more' });
   const projectNames = new Map<string, string>([[NO_PROJECT_ID, 'No project'], ...projects.map(project => [project.id, project.name] as [string, string])]);
   const statusNames = new Map(STATUS_FILTERS.map(status => [status.id, status.label]));
   return <aside {...stylex.props(styles.sidebar)} aria-label="Conversations" onPointerDown={event => {
@@ -201,7 +176,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     <div {...stylex.props(styles.top)}><span {...stylex.props(styles.brand)}><img src="/icons/mark.svg" width={24} height={24} alt="" aria-hidden="true" />{APP_NAME}</span>{isDrawer && <IconButton label="Close conversations" onClick={onClose}><X size={22} strokeWidth={ICON_STROKE} /></IconButton>}</div>
     <div {...stylex.props(styles.newChatRow)}><button {...stylex.props(styles.newChat)} onClick={() => onNew(projectIds.length === 1 && projectIds[0] !== NO_PROJECT_ID ? projectIds[0] : undefined)}><Plus size={20} strokeWidth={ICON_STROKE} />New chat</button>{onNewIncognito && <IconButton label="New incognito chat" onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}</div>
     <div {...stylex.props(styles.search)}><Search size={17} strokeWidth={ICON_STROKE} /><input aria-label="Search conversations" placeholder="Search" value={chat.searchQuery} onChange={event => chat.setSearchQuery(event.target.value)} {...stylex.props(styles.searchInput)} />{chat.searchQuery && <button {...stylex.props(styles.clear)} aria-label="Clear search" onClick={() => chat.setSearchQuery('')}><X size={16} /></button>}</div>
-    {isShowingAll && <div {...stylex.props(styles.controls)}>
+    <div {...stylex.props(styles.controls)}>
       <div {...stylex.props(styles.segment)}><button type="button" aria-pressed={view === 'active'} {...stylex.props(styles.control, view === 'active' && styles.activeControl)} onClick={() => setView('active')}>Chats</button><button type="button" aria-pressed={view === 'archived'} {...stylex.props(styles.control, view === 'archived' && styles.activeControl)} onClick={() => setView('archived')}><span>Archive</span></button></div>
       <IconButton label={sort === 'newest' ? 'Newest first' : 'Oldest first'} onClick={() => setSort(current => current === 'newest' ? 'oldest' : 'newest')}><ArrowDownUp size={17} strokeWidth={ICON_STROKE} /></IconButton>
       <IconButton label={layout === 'list' ? 'Card view' : 'List view'} onClick={() => setLayout(current => current === 'list' ? 'card' : 'list')}>{layout === 'list' ? <Grid2X2 size={17} strokeWidth={ICON_STROKE} /> : <List size={17} strokeWidth={ICON_STROKE} />}</IconButton>
@@ -209,7 +184,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
       <button type="button" aria-label="Filter by project" aria-haspopup="menu" aria-expanded={filterMenu?.kind === 'project'} {...stylex.props(styles.projectFilter, styles.filterButton, projectIds.length > 0 && styles.filterActive)} onClick={event => setFilterMenu({ kind: 'project', anchor: event.currentTarget })}><span {...stylex.props(styles.filterLabel)}>{filterLabel(projectIds, projectNames, 'All projects', 'projects')}</span><ChevronDown size={14} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
       <button type="button" aria-label="Filter by status" aria-haspopup="menu" aria-expanded={filterMenu?.kind === 'status'} {...stylex.props(styles.projectFilter, styles.filterButton, statuses.length > 0 && styles.filterActive)} onClick={event => setFilterMenu({ kind: 'status', anchor: event.currentTarget })}><span {...stylex.props(styles.filterLabel)}>{filterLabel(statuses, statusNames, 'All statuses', 'statuses')}</span><ChevronDown size={14} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
       <label {...stylex.props(styles.pinnedToggle)}><input type="checkbox" aria-hidden="true" tabIndex={-1} {...stylex.props(styles.pinnedBox)} checked={showPinned} onChange={event => { const next = event.currentTarget.checked; setShowPinned(next); try { localStorage.setItem(SHOW_PINNED_KEY, next ? '1' : '0'); } catch { /* storage unavailable */ } }} />Pinned</label>
-    </div>}
+    </div>
     {filterMenu && <FilterMenu kind={filterMenu.kind} anchor={filterMenu.anchor} selected={filterMenu.kind === 'project' ? projectIds : statuses} options={filterMenu.kind === 'project' ? [{ id: NO_PROJECT_ID, label: 'No project' }, ...projects.map(project => ({ id: project.id, label: project.name }))] : STATUS_FILTERS} allLabel={filterMenu.kind === 'project' ? 'All projects' : 'All statuses'} onClear={() => filterMenu.kind === 'project' ? setProjectIds([]) : setStatuses([])} onToggle={id => filterMenu.kind === 'project' ? setProjectIds(current => toggleValue(current, id)) : setStatuses(current => toggleValue(current, id))} onClose={() => setFilterMenu(undefined)} />}
     <div {...stylex.props(styles.list)}>
       {rows.length > 0 && <Virtuoso data={rows} initialItemCount={12} defaultItemHeight={layout === 'card' ? 76 : 50} increaseViewportBy={150} style={{ height: '100%' }} computeItemKey={(_, row) => row.kind === 'heading' ? row.group : row.kind === 'more' ? 'load-more' : row.session.id} components={recentSessionListComponents} itemContent={(_, row) => {
@@ -226,7 +201,6 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
       }} />}
       {!rows.length && <p role="status" {...stylex.props(styles.empty)}>{isLoadingNative ? 'Loading conversations…' : nativeError ? 'Could not load conversations.' : chat.isLoadingSessions ? 'Loading conversations…' : chat.authError ? 'Connect in Settings to see your conversations.' : chat.searchQuery || projectIds.length > 0 || statuses.length > 0 ? 'No matching conversations' : view === 'archived' ? 'No archived conversations.' : 'Your conversations will appear here.'}</p>}
     </div>
-    {!chat.searchQuery.trim() && (isShowingAll || recentSessions.length > recentLimit || chat.hasMore) && <Button {...stylex.props(styles.showAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectIds([]); setStatuses([]); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></Button>}
     <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>
   </aside>;
 }
