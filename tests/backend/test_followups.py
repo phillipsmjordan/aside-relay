@@ -207,6 +207,43 @@ class FollowupQueueTests(support.IsolatedBackendTest):
         self.assertEqual(result["items"][0]["status"], "queued")
         self.assertFalse(result["isPaused"])
 
+    async def test_resume_starts_the_waiting_message_and_clears_it_from_aside(self):
+        native = NativeQueueStub()
+        queue = self.make_queue(running=True, native=native)
+        await queue.enqueue(SESSION_ID, message(prompt="After the stop"))
+        self.assertEqual(len(native.items), 1)
+        queue.is_running.return_value = False
+
+        result = await queue.deliver_waiting(SESSION_ID, queue.start_prompt)
+
+        self.assertEqual([entry[1]["prompt"] for entry in self.deliveries], ["After the stop"])
+        self.assertEqual(native.items, [])
+        self.assertEqual(result["items"], [])
+
+    async def test_resume_delivery_failure_keeps_the_message_and_pauses(self):
+        native = NativeQueueStub()
+        queue = self.make_queue(running=True, native=native)
+        await queue.enqueue(SESSION_ID, message(prompt="Still here"))
+
+        async def refuse(_session_id, _item):
+            return False
+
+        result = await queue.deliver_waiting(SESSION_ID, refuse)
+
+        self.assertEqual(result["items"][0]["prompt"], "Still here")
+        self.assertEqual(result["items"][0]["status"], "error")
+        self.assertTrue(result["isPaused"])
+        self.assertEqual(native.items, [])
+
+    async def test_resume_leaves_a_local_message_to_the_drain_loop(self):
+        queue = self.make_queue(running=False)
+        await queue.enqueue(SESSION_ID, message(prompt="Local"))
+
+        result = await queue.deliver_waiting(SESSION_ID, queue.start_prompt)
+
+        self.assertEqual(self.deliveries, [])
+        self.assertEqual(result["items"][0]["status"], "queued")
+
     async def test_native_restore_failure_retains_local_message_and_pauses(self):
         native = NativeQueueStub()
         queue = self.make_queue(running=True, native=native)

@@ -179,7 +179,8 @@ Click any image to view it at full size.
   It shares Aside's native queue and follows Aside's Follow-up behavior setting
   for typed and voice messages alike; a spoken message says "Steering" or
   "Queuing" before it goes. If a steer has to stay in the queue, the relay says so.
-  Stopping a response pauses its queue until resumed.
+  Stopping a response pauses its queue until resumed, and Resume starts the
+  next waiting message rather than only reattaching to the chat.
 - Message menus offer copy, edit sent messages, branch, quote into the composer,
   start a side chat, and jump to an earlier turn. Long-press opens the menu on
   phones; releasing the touch keeps it open.

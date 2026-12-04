@@ -742,12 +742,18 @@ async def api_followup_create(session_id: str, payload: dict):
 @app.post("/api/sessions/{session_id}/followups/resume", dependencies=[Auth])
 async def api_followup_resume(session_id: str):
     _require_session(session_id)
-    if await sessions.session_status(_http, session_id) == "interrupted" and await native_followups.list(session_id):
-        run = await runner.resume_queue(session_id)
-        hub.ensure_stream(run)
-        asyncio.create_task(hub.watch_run(run))
-        await hub.broadcast(session_id, {"op": "run.started", "sessionId": session_id, "runId": run.stream_id})
-    return await followup_queue.resume(session_id)
+    state = await followup_queue.resume(session_id)
+    # Nothing in Aside starts a waiting message once its run is over, so resuming
+    # starts the next one instead of only attaching to the session.
+    try:
+        run = runner.get_run(session_id)
+        status = await sessions.session_status(_http, session_id)
+    except Exception:
+        log.warning("session status is unavailable while resuming session=%s", session_id, exc_info=True)
+        return state
+    if (run and run.running) or status is None or status in ("running", "suspended"):
+        return state
+    return await followup_queue.deliver_waiting(session_id, _deliver_steer)
 
 
 @app.patch("/api/sessions/{session_id}/followups/{item_id}", dependencies=[Auth])

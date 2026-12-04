@@ -308,10 +308,31 @@ class FollowupQueue:
     async def steer(self, session_id: str, item_id: str,
                     deliver: StartPrompt) -> dict:
         with self._native_mutation(session_id, self.native_queue is not None):
-            return await self._steer(session_id, item_id, deliver)
+            return await self._deliver_item(session_id, item_id, deliver, take_native=False)
 
-    async def _steer(self, session_id: str, item_id: str,
-                     deliver: StartPrompt) -> dict:
+    async def deliver_waiting(self, session_id: str, deliver: StartPrompt) -> dict:
+        """Start the first message Aside is holding as a new run.
+
+        Aside only hands queued messages to a run that is already going, so after a
+        stop or a failure nothing moves on its own. The relay takes the message out
+        of Aside's queue (or it would run twice) and starts the run itself.
+        """
+        await self._sync_native(session_id)
+        with self._native_mutation(session_id, self.native_queue is not None):
+            async with self._lock(session_id):
+                state = self._state(session_id)
+                waiting = next((item for item in state["items"]
+                                if item.get("status") == "queued"
+                                and isinstance(item.get("native"), dict)
+                                and not isinstance(item.get("heldUntil"), (int, float))), None)
+                if waiting is None:
+                    # Local messages are delivered by the drain loop, not here.
+                    return self._public(session_id)
+                item_id = str(waiting["id"])
+            return await self._deliver_item(session_id, item_id, deliver, take_native=True)
+
+    async def _deliver_item(self, session_id: str, item_id: str,
+                            deliver: StartPrompt, *, take_native: bool) -> dict:
         async with self._lock(session_id):
             state = self._state(session_id)
             if item_id in state["completedIds"]:
@@ -329,17 +350,23 @@ class FollowupQueue:
         native_queue = self.native_queue
         is_native_delivery = native_queue is not None and "native" in delivery_item
         delivery_error: Exception | None = None
+        took_native = False
         try:
-            if native_queue is not None and "native" in delivery_item:
+            if native_queue is None or "native" not in delivery_item:
+                is_delivered = await deliver(session_id, delivery_item)
+            elif take_native:
+                async with self._native_lock(session_id):
+                    await native_queue.delete(session_id, delivery_item)
+                took_native = True
+                is_delivered = await deliver(session_id, delivery_item)
+            else:
                 async with self._native_lock(session_id):
                     is_delivered = await native_queue.steer(session_id, delivery_item)
-            else:
-                is_delivered = await deliver(session_id, delivery_item)
         except Exception as error:
             delivery_error = error
             is_delivered = False
             was_removed = getattr(error, "queue_removed", False)
-            log.exception("follow-up steering failed session=%s item=%s", session_id, item_id)
+            log.exception("follow-up delivery failed session=%s item=%s", session_id, item_id)
         else:
             was_removed = False
         async with self._lock(session_id):
@@ -355,7 +382,7 @@ class FollowupQueue:
                 state["items"].remove(item)
                 self._remember_completed(state, item_id)
                 self._drop_empty(session_id)
-            elif was_removed:
+            elif was_removed or took_native:
                 item.pop("native", None)
                 item.pop("nativePrompt", None)
                 item["status"] = "error"

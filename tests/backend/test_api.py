@@ -170,6 +170,23 @@ class ApiTests(support.IsolatedBackendTest):
         self.assertEqual(call.await_count, 1)
         self.assertEqual(other.json()["state"], "unsupported")
 
+    async def test_resume_starts_the_waiting_message_when_no_run_is_going(self):
+        import server
+        state = {"items": [{"id": "one", "prompt": "Waiting", "attachments": [], "status": "queued"}], "isPaused": False}
+        resume = AsyncMock(return_value={**state, "isPaused": False})
+        deliver = AsyncMock(return_value={**state, "items": []})
+        for status, expected in (("interrupted", True), ("idle", True), ("running", False), ("suspended", False)):
+            with self.subTest(status=status), patch("server.sessions.session_dir", return_value=self.root), \
+                    patch.object(server.followup_queue, 'resume', new=resume), \
+                    patch.object(server.followup_queue, 'deliver_waiting', new=deliver), \
+                    patch("server.runner.get_run", return_value=None), \
+                    patch("server.sessions.session_status", new=AsyncMock(return_value=status)):
+                async with support.api_client() as client:
+                    response = await client.post(f'/api/sessions/{support.SESSION_ID}/followups/resume')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(deliver.await_count, 1 if expected else 0)
+                deliver.reset_mock()
+
     async def test_abort_pauses_queue_before_stopping_run(self):
         operations = []
         async def pause(session_id): operations.append(('pause', session_id))
