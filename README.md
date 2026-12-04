@@ -176,7 +176,9 @@ Click any image to view it at full size.
   documents and source, and rename or delete files within the permitted roots.
 - Model, provider, and reasoning-effort selection.
 - Follow-up queue with **Edit message**, **Steer instead**, and **Cancel message**.
-  It shares Aside's native queue and follows its queue/steer preference.
+  It shares Aside's native queue and follows Aside's Follow-up behavior setting
+  for typed and voice messages alike; a spoken message says "Steering" or
+  "Queuing" before it goes. If a steer has to stay in the queue, the relay says so.
   Stopping a response pauses its queue until resumed.
 - Message menus offer copy, edit sent messages, branch, quote into the composer,
   start a side chat, and jump to an earlier turn. Long-press opens the menu on

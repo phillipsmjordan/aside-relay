@@ -12,6 +12,7 @@ import { ContextMeter } from './ContextMeter';
 import { VoiceControls, voiceCaption, voicePlaceholder, type VoiceMode } from './VoiceMode';
 import type { ContextInfo } from './usage';
 import { isInterviewOn, setInterviewOn, subscribeInterview } from './interview';
+import { deliveryFor, getFollowUpBehavior, refreshFollowUpBehavior, subscribeFollowUpBehavior } from './followUpBehavior';
 
 type Attachment = { key: string; preview?: string; name: string; mime: string; upload?: UploadAttachment; hasError?: boolean };
 type SpeechRecognitionResult = { 0?: { transcript?: string } };
@@ -36,20 +37,13 @@ export function Composer({ voice, chat, onBrowser, draft, setDraft, revision, no
   const recognitionRef = useRef<SpeechRecognitionLike | undefined>(undefined);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [hasFocus, setFocus] = useState(false);
-  const [followUpBehavior, setFollowUpBehavior] = useState<'queue' | 'steer'>('queue');
+  const followUpBehavior = useSyncExternalStore(subscribeFollowUpBehavior, getFollowUpBehavior, getFollowUpBehavior);
   useEffect(() => {
     if (!chat.isReady || chat.authError) return;
-    const controller = new AbortController();
-    async function refreshPreference() {
-      try {
-        const response = await chat.request('/api/native/workspace/preferences', { signal: controller.signal });
-        const value: unknown = await response.json();
-        if (typeof value === 'object' && value !== null) setFollowUpBehavior(Reflect.get(value, 'followUpBehavior') === 'steer' ? 'steer' : 'queue');
-      } catch { /* Preserve the last known preference while disconnected. */ }
-    }
-    void refreshPreference();
+    const refreshPreference = () => { void refreshFollowUpBehavior(chat.request); };
+    refreshPreference();
     window.addEventListener('aside:preferences-changed', refreshPreference);
-    return () => { controller.abort(); window.removeEventListener('aside:preferences-changed', refreshPreference); };
+    return () => { window.removeEventListener('aside:preferences-changed', refreshPreference); };
   }, [chat.request, chat.isReady, chat.authError]);
   const [isAddingContext, setAddingContext] = useState(false);
   const [isDictating, setDictating] = useState(false);
@@ -105,8 +99,8 @@ export function Composer({ voice, chat, onBrowser, draft, setDraft, revision, no
   const hasInput = draft.length > 0 || attachments.length > 0;
   const hasDraftContent = draft.trim().length > 0 || attachments.some(attachment => attachment.upload);
   const canSubmit = chat.isReady && !chat.authError && !chat.isOpening && !modelSelection.isUpdating && (!!chat.sessionId || !!modelSelection.current) && !hasUploadPending && hasDraftContent;
-  const shouldQueue = chat.isRunning || chat.queuedMessages.length > 0;
-  const submitLabel = shouldQueue ? chat.isRunning && followUpBehavior === 'steer' ? 'Steer message' : 'Queue message' : chat.isSending ? 'Starting response' : 'Send message';
+  const delivery = deliveryFor(chat.isRunning, chat.queuedMessages.length, followUpBehavior);
+  const submitLabel = delivery === 'steer' ? 'Steer message' : delivery === 'queue' ? 'Queue message' : chat.isSending ? 'Starting response' : 'Send message';
   function flushPreviewRevokes() { pendingPreviewRevokesRef.current.splice(0).forEach(preview => URL.revokeObjectURL(preview)); }
   const markSubmittedPreviewUnmounted = useCallback((preview: string) => {
     const pending = submittedPreviewRevokesRef.current.get(preview);
@@ -204,7 +198,7 @@ export function Composer({ voice, chat, onBrowser, draft, setDraft, revision, no
     draftRef.current = ''; setDraft('');
     attachmentRef.current = []; setAttachments([]);
     input.current?.blur();
-    const accepted = shouldQueue ? await chat.queue(sentDraft, uploads, chat.isRunning && followUpBehavior === 'steer') : await chat.send(sentDraft, uploads, modelSelection.current, runOptions);
+    const accepted = delivery === 'send' ? await chat.send(sentDraft, uploads, modelSelection.current, runOptions) : await chat.queue(sentDraft, uploads, delivery === 'steer');
     const shouldRestore = !accepted && sentRevision === revisionRef.current;
     if (shouldRestore) {
       sentAttachments.forEach(attachment => { if (attachment.preview) submittedPreviewRevokesRef.current.delete(attachment.preview); });

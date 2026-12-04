@@ -8,6 +8,7 @@ import { tokens } from './tokens.stylex';
 import { extractSpeak, isFatalListenError, listenErrorMessage, matchOption, matchVerdict, parseVoiceIntent, setVoiceNoteOn, speakableText, splitHead, suspensionSpeech } from './speech';
 import { ApiError } from './chat';
 import { MAC_ONLY_APPROVAL_MESSAGE } from './suspension';
+import { deliveryFor, refreshFollowUpBehavior } from './followUpBehavior';
 import { canListen, canSpeak, listen, speak, stopSpeaking, useSpeakingKey, type ListenResult } from './voice';
 
 export const isVoiceSupported = canSpeak && canListen;
@@ -88,6 +89,14 @@ export function useVoiceMode({ chat, suspension, notify, onEdit, onOpenSession }
   const onEditRef = useRef(onEdit);
   const wasRunningRef = useRef(chat.isRunning);
   chatRef.current = chat; suspensionRef.current = suspension; notifyRef.current = notify; onEditRef.current = onEdit; onOpenSessionRef.current = onOpenSession;
+  // Follow Aside's Follow-up behavior setting (steer or queue), the same way the message box does.
+  useEffect(() => {
+    if (!chat.isReady || chat.authError) return;
+    const refresh = () => { void refreshFollowUpBehavior(chat.request); };
+    refresh();
+    window.addEventListener('aside:preferences-changed', refresh);
+    return () => { window.removeEventListener('aside:preferences-changed', refresh); };
+  }, [chat.request, chat.isReady, chat.authError]);
 
   function setPhase(next: Phase) { phaseRef.current = next; setPhaseState(next); setVoiceNoteOn(next !== 'off' && next !== 'paused'); }
   function isCurrent(run: number) { return run === runRef.current && phaseRef.current !== 'off' && phaseRef.current !== 'paused'; }
@@ -199,12 +208,15 @@ export function useVoiceMode({ chat, suspension, notify, onEdit, onOpenSession }
     if (intent === 'voice-off') { turnOff(true); return; }
     if (intent === 'cancel') { setHeard(''); setPhase('idle'); return; }
     if (intent === 'repeat' && lastReplyRef.current) { void speakReply(run, { key: 'repeat', text: lastReplyRef.current }, true); return; }
-    startConfirm({ label: 'Sending', detail: transcript, editText: transcript, execute: () => sendMessage(transcript) });
+    const current = chatRef.current;
+    const delivery = deliveryFor(current.isRunning, current.queuedMessages.length);
+    startConfirm({ label: delivery === 'steer' ? 'Steering' : delivery === 'queue' ? 'Queuing' : 'Sending', detail: transcript, editText: transcript, execute: () => sendMessage(transcript) });
   }
 
   async function sendMessage(text: string) {
     const current = chatRef.current;
-    const accepted = current.isRunning || current.queuedMessages.length ? await current.queue(text) : await current.send(text);
+    const delivery = deliveryFor(current.isRunning, current.queuedMessages.length);
+    const accepted = delivery === 'send' ? await current.send(text) : await current.queue(text, [], delivery === 'steer');
     if (!accepted) notifyRef.current('Could not send that message. It is in the message box.', 'error');
     if (!accepted) onEditRef.current(text);
     return accepted;

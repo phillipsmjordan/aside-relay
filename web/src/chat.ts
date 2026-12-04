@@ -1190,8 +1190,10 @@ export const useChat = (): UseChat => {
     [api, bindStartingQueue, pushToast, refreshSessions, subscribe],
   )
 
-  const mutateQueue = useCallback(({ suffix, method, body, update }: {
+  const mutateQueue = useCallback(({ suffix, method, body, update, steerId }: {
     suffix: string; method: string; body?: object; update: (state: QueueResponse) => QueueResponse;
+    // Set when the request asks for a steer: a message still waiting afterwards did not get through.
+    steerId?: string;
   }) => {
     const selectedSessionId = sessionIdRef.current
     if (!selectedSessionId && !activeSendRef.current) return Promise.resolve(false)
@@ -1220,10 +1222,12 @@ export const useChat = (): UseChat => {
         const result = parseQueueResponse(await response.json())
         if (!isUnmountedRef.current && generation === openGenerationRef.current && selectedSessionId === sessionIdRef.current) {
           queueBaseRef.current = { ...result, sessionId: selectedSessionId }
-          const steeredItemId = suffix.match(/^followups\/([^/]+)\/steer$/)?.[1]
-          if (steeredItemId && result.items.some(item => item.id === decodeURIComponent(steeredItemId))) {
-            pushToast("The message could not be delivered. It is still in your queue.")
-            return false
+          const steeredItemId = steerId ?? suffix.match(/^followups\/([^/]+)\/steer$/)?.[1]
+          const waitingId = steeredItemId ? decodeURIComponent(steeredItemId) : undefined
+          if (waitingId && result.items.some(item => item.id === waitingId)) {
+            // It is waiting in the queue, so say so instead of leaving it looking steered. The message itself was accepted.
+            pushToast(steerId ? "The message could not be steered. It is still in your queue." : "The message could not be delivered. It is still in your queue.")
+            return !!steerId
           }
           if (steeredItemId) {
             const deliveredSessionId = selectedSessionId
@@ -1262,6 +1266,8 @@ export const useChat = (): UseChat => {
     const accepted = await mutateQueue({
       suffix: "followups", method: "POST", body: { id, prompt: prompt.trim() ? withPromptNotes(prompt.trim(), isInterviewOn(sessionIdRef.current)) : prompt.trim(), attachments: payloadAttachments, delivery: shouldSteer ? "steer" : "queue" },
       update: state => ({ ...state, items: [...state.items.filter(item => item.id !== id), { id, prompt: prompt.trim(), attachments, status: "queued" }] }),
+      // A queued steer is checked by id: the suffix alone does not say it was asked for.
+      steerId: shouldSteer ? id : undefined,
     })
     if (!accepted) followupRequestRef.current = { key: JSON.stringify({ sessionId: sessionIdRef.current, prompt, attachments: payloadAttachments, shouldSteer }), id }
     return accepted

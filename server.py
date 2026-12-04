@@ -728,7 +728,9 @@ async def api_followup_create(session_id: str, payload: dict):
     item_id = _followup_id(payload.get("id"))
     item = _followup_content(payload)
     item["id"] = item_id
-    delivery = payload.get("delivery", "queue")
+    delivery = payload.get("delivery")
+    if delivery is None:
+        delivery = await _aside_follow_up_behavior()
     if delivery not in {"queue", "steer"}:
         raise HTTPException(400, "Invalid follow-up behavior.")
     state = await followup_queue.enqueue(session_id, item)
@@ -1203,6 +1205,17 @@ hub = Hub()
 
 async def _queue_changed(session_id: str, state: dict) -> None:
     await hub.broadcast(session_id, {"op": "queue.changed", "sessionId": session_id, **state})
+
+
+async def _aside_follow_up_behavior() -> str:
+    """Aside's own Follow-up behavior setting, for a client that did not say which it wants."""
+    try:
+        settings = await native_workspace._settings()
+    except Exception:
+        log.warning("Aside follow-up behavior setting is unavailable", exc_info=True)
+        return "queue"
+    value = settings.get("followUpBehavior") if isinstance(settings, dict) else None
+    return value if value in ("queue", "steer") else "queue"
 
 
 async def _queue_is_running(session_id: str) -> bool:

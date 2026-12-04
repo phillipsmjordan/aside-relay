@@ -197,6 +197,30 @@ class ApiTests(support.IsolatedBackendTest):
                 self.assertEqual(response.status_code, 200)
                 steer.assert_not_awaited()
 
+    async def test_follow_up_without_a_delivery_follows_the_aside_setting(self):
+        item_id = str(uuid.uuid4())
+        body = {"id": item_id, "prompt": "Follow up"}
+        pending = {"items": [{"id": item_id}], "isPaused": False}
+        enqueue = AsyncMock(return_value=pending)
+        steer = AsyncMock(return_value={"items": [], "isPaused": False})
+        with patch("server.sessions.session_dir", return_value=self.root), patch.object(server.followup_queue, 'enqueue', new=enqueue), patch.object(server.followup_queue, 'steer', new=steer):
+            with patch("server.native_workspace._settings", new=AsyncMock(return_value={"followUpBehavior": "steer"})):
+                async with support.api_client() as client:
+                    response = await client.post(f'/api/sessions/{support.SESSION_ID}/followups', json=body)
+                    self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['items'], [])
+            steer.assert_awaited_once()
+            steer.reset_mock()
+            offline = RuntimeError("Aside is offline")
+            for settings, failure in (({"followUpBehavior": "queue"}, None), ({}, None), (None, offline)):
+                reader = AsyncMock(side_effect=failure) if failure else AsyncMock(return_value=settings)
+                with self.subTest(settings=settings, failure=type(failure).__name__ if failure else None), patch("server.native_workspace._settings", new=reader):
+                    async with support.api_client() as client:
+                        response = await client.post(f'/api/sessions/{support.SESSION_ID}/followups', json=body)
+                        self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()['items'], [{"id": item_id}])
+            steer.assert_not_awaited()
+
     async def test_queue_conflicts_and_native_errors_have_actionable_statuses(self):
         item_id = str(uuid.uuid4())
         path = f'/api/sessions/{support.SESSION_ID}/followups/{item_id}'
