@@ -1578,7 +1578,8 @@ async def _handle_ws(ws: WebSocket, msg: dict) -> None:
         try:
             await asyncio.to_thread(daemondb.ensure_alive, sid)
             _msgs, offset = sessions.read_messages(sid)
-            await hub.subscribe(ws, sid, len(_msgs), offset)
+            # Message seqs have gaps (dropped rows); the count is not the next seq.
+            await hub.subscribe(ws, sid, _msgs[-1]["seq"] + 1 if _msgs else 0, offset)
             run = await runner.continue_run(sid, prompt)
         except Exception as exc:
             log.exception("websocket conversation continue failed session=%s", sid)

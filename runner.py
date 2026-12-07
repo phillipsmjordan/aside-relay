@@ -35,6 +35,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import bayside
 import config
 from daemon import ACCOUNT_ID, daemon, repair_browser_binding
 import sessions
@@ -337,7 +338,9 @@ def _newest_real_dir(names: set[str]) -> str | None:
     빈 껍데기를 잡으면 존재하지 않는 세션 id 를 물게 되므로 반드시 걸러야 한다.
     """
     real = [n for n in names
-            if "_" in n and (config.SESSIONS_DIR / n / "messages.jsonl").exists()]
+            if "_" in n and ((config.SESSIONS_DIR / n / "messages.jsonl").exists()
+                             # Aside 2.0 never writes that file: the transcript lands in the store.
+                             or bayside.has(n.split("_", 1)[1]))]
     if not real:
         return None
     return max(real, key=lambda n: (config.SESSIONS_DIR / n).stat().st_mtime)

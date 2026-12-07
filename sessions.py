@@ -1,9 +1,11 @@
-"""Session reads: authenticated Aside CLI status and messages.jsonl tracking.
+"""Session reads: authenticated Aside CLI status and transcript tracking.
 
-두 소스를 쓴다:
+세 소스를 쓴다:
   1) aside session list — the CLI handles daemon authentication for live status.
-  2) ~/.aside/u/0/sessions/<날짜>_<id>/messages.jsonl — 실시간으로 쌓이는 대화 원본.
-     `aside exec` 는 중간 과정을 stdout 에 안 뱉는다. 스트리밍의 유일한 소스가 이 파일이다.
+  2) ~/.aside/u/0/bayside.sqlite — Aside 2.0 부터 대화 원본은 여기 실린다 (bayside.py).
+  3) ~/.aside/u/0/sessions/<날짜>_<id>/messages.jsonl — 2.0 이전 파일. 2.0 마이그레이션에서
+     거의 다 지워졌고 새 대화는 안 쓰지만, 스토어에 없는 1.x 대화는 아직 여기 있다.
+     `aside exec` 는 중간 과정을 stdout 에 안 뱉는다. 스트리밍의 유일한 소스가 이 원본이다.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+import bayside
 import config
 import uploads
 from daemon import ACCOUNT_ID, daemon
@@ -224,6 +227,10 @@ def _blocks(raw: object) -> list[dict]:
                     out.append(store_media(data))
                 except Exception:
                     log.exception("image block decode failed")
+            elif isinstance(b.get("ref"), str):
+                # Aside 2.0 keeps image bytes in bayside_blobs; _resolve_images fills them in
+                # only for messages that are actually returned.
+                out.append({"type": "image", "ref": b["ref"]})
     return out
 
 
@@ -284,8 +291,129 @@ def normalize(line_obj: dict, seq: int) -> dict | None:
     return msg
 
 
+# ------------------------------------------------------- 2.0 대화 원본 (bayside_events)
+# Aside 2.0 dropped messages.jsonl for one SQLite event log per account (bayside.py). These
+# turn its events back into the line objects normalize() already knows, so everything built on
+# read_messages/tail_messages (history, live commits, push text, the listener) works unchanged.
+
+
+def _event_objects(kind: str, body: dict) -> list[dict]:
+    """Aside 2.0 event -> the line objects it carries, in display order.
+
+    `message` wraps one line; `input` wraps the user's line plus the context notices Aside put
+    around it; a `custom` aside.message row is a 1.x line kept verbatim in `data`, so handing it
+    to normalize() shows and hides exactly what the file reader did.
+    """
+    if kind == "message":
+        message = body.get("message")
+        return [message] if isinstance(message, dict) else []
+    if kind == "input":
+        objects = []
+        for key in ("context", "message", "after"):
+            value = body.get(key)
+            for item in (value if isinstance(value, list) else [value]):
+                if isinstance(item, dict):
+                    objects.append(item)
+        return objects
+    if kind == "custom" and body.get("type") == "aside.message":
+        data = body.get("data")
+        return [data] if isinstance(data, dict) else []
+    return []
+
+
+def _messages_from_events(rows: list[tuple[int, str, dict]], index: int) -> tuple[list[dict], int]:
+    """Normalize events, numbering line objects from `index` the way file lines were numbered."""
+    messages: list[dict] = []
+    for _seq, kind, body in rows:
+        for obj in _event_objects(kind, body):
+            message = normalize(obj, index)
+            index += 1
+            if message:
+                messages.append(message)
+    return messages, index
+
+
+def _resolve_images(messages: list[dict]) -> None:
+    """Fill in image blocks that point at a bayside blob.
+
+    Done per returned message, so opening a long chat does not decode every screenshot it took.
+    """
+    for message in messages:
+        blocks = message.get("blocks") or []
+        if not any(block.get("type") == "image" and block.get("ref") for block in blocks):
+            continue
+        resolved = []
+        for block in blocks:
+            if block.get("type") == "image" and block.get("ref"):
+                try:
+                    data = bayside.image(block["ref"])
+                    resolved.append(store_media(data) if data else {"type": "text", "text": "[image unavailable]"})
+                except Exception:
+                    log.exception("image blob decode failed")
+                    resolved.append({"type": "text", "text": "[image unavailable]"})
+            else:
+                resolved.append(block)
+        message["blocks"] = resolved
+
+
+# Parsed transcripts per chat, so a resubscribe or a push does not re-parse a long one:
+# session -> (last event seq, next message seq, messages). Entries are replaced, never mutated
+# in place, because read_messages also runs on worker threads.
+_store_cache: dict[str, tuple[int, int, list[dict]]] = {}
+_STORE_CACHE_MAX = 12
+
+
+def _cache_keep(session_id: str, last_seq: int, next_seq: int, messages: list[dict]) -> None:
+    _store_cache.pop(session_id, None)
+    _store_cache[session_id] = (last_seq, next_seq, messages)
+    while len(_store_cache) > _STORE_CACHE_MAX:
+        _store_cache.popitem(last=False)
+
+
+def _read_store(session_id: str, *, tail: int | None) -> tuple[list[dict], int]:
+    """Store-backed transcript. The position returned is the last event seq read."""
+    cached = _store_cache.pop(session_id, None)
+    if cached is None:
+        rows = bayside.events(session_id)
+        messages, next_seq = _messages_from_events(rows, 0)
+        last_seq = rows[-1][0] if rows else 0
+    else:
+        last_seq, next_seq, messages = cached
+        rows = bayside.events(session_id, last_seq)
+        if rows:
+            fresh, next_seq = _messages_from_events(rows, next_seq)
+            messages = messages + fresh
+            last_seq = rows[-1][0]
+    _cache_keep(session_id, last_seq, next_seq, messages)
+    window = messages[-tail:] if tail else messages
+    _resolve_images(window)
+    return window, last_seq
+
+
+async def _tail_store(session_id: str, start_offset: int, start_seq: int) -> AsyncIterator[dict]:
+    """Yield each message the store gains after `start_offset` (an event seq)."""
+    offset, index = start_offset, start_seq
+    while True:
+        rows = await asyncio.to_thread(bayside.events, session_id, offset)
+        if rows:
+            fresh, index = _messages_from_events(rows, index)
+            _resolve_images(fresh)
+            cached = _store_cache.get(session_id)
+            if cached and cached[0] == offset:      # saves a later full read from parsing these again
+                _cache_keep(session_id, rows[-1][0], index, cached[2] + fresh)
+            offset = rows[-1][0]
+            for message in fresh:
+                yield message
+        await asyncio.sleep(config.JSONL_POLL_SEC)
+
+
 def read_messages(session_id: str, *, tail: int | None = None) -> tuple[list[dict], int]:
-    """(정규화된 메시지 목록, 파일 바이트 오프셋) 반환."""
+    """(정규화된 메시지 목록, 읽은 위치) 반환.
+
+    위치는 2.0 스토어에서는 마지막 event seq, 1.x 파일에서는 바이트 오프셋이다.
+    """
+    if bayside.has(session_id):
+        return _read_store(session_id, tail=tail)
     d = session_dir(session_id)
     if not d:
         return [], 0
@@ -327,19 +455,31 @@ def read_messages(session_id: str, *, tail: int | None = None) -> tuple[list[dic
 
 async def tail_messages(session_id: str, start_offset: int = 0,
                         start_seq: int = 0) -> AsyncIterator[dict]:
-    """messages.jsonl 에 새로 붙는 줄을 정규화해서 흘려보낸다."""
+    """대화 원본에 새로 붙는 줄을 정규화해서 흘려보낸다 (2.0 스토어, 또는 1.x 파일)."""
     d = session_dir(session_id)
     deadline = time.time() + 30
     while d is None and time.time() < deadline:
+        # Aside 2.0 logs a new chat's first event before it may have a folder.
+        if bayside.has(session_id):
+            async for message in _tail_store(session_id, start_offset, start_seq):
+                yield message
+            return
         await asyncio.sleep(0.3)
         d = session_dir(session_id)
     if d is None:
         return
     f = d / "messages.jsonl"
+    # A chat with no file yet is new: 2.0 writes the store, 1.x wrote this file.
+    from_store = not f.exists()
     offset, seq, buf = start_offset, start_seq, b""
     while True:
+        if from_store and bayside.has(session_id):
+            async for message in _tail_store(session_id, offset, seq):
+                yield message
+            return
         try:
             if f.exists():
+                from_store = False
                 size = f.stat().st_size
                 if size < offset:      # 회전/재작성
                     offset, buf = 0, b""
