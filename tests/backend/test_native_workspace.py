@@ -60,8 +60,8 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
             "projects.list": [{"id": "project-one", "name": "One"}],
             "projects.get": {"id": "project-one", "name": "One"},
             "projects.readFile": {"content": "# Instructions"},
-            "projects.listSkillsForSettings": [self.skill],
-            "projects.readSkillFile": {
+            "agents.listSkillsForSettings": [self.skill],
+            "agents.readSkillFile": {
                 "content": "---\nagents: [aside]\n---\n\nUse the source.",
                 "metadata": {"agents": ["aside"]},
             },
@@ -127,7 +127,7 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
         )
         expected = {
             "settings.getAll", "projects.list", "routines.list",
-            "projects.listSkillsForSettings", "models.listSettingsInventory",
+            "agents.listSkillsForSettings", "models.listSettingsInventory",
             "accounts.get", "accounts.auth.devices", "memory.listFiles",
             "contextAwareness.historyStatus",
         }
@@ -184,23 +184,23 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
             ),
             (
                 "/api/native/workspace/skills?project_id=project-one",
-                [("projects.listSkillsForSettings", {
+                [("agents.listSkillsForSettings", {
                     "accountId": ACCOUNT_ID, "projectId": "project-one",
                 }, False)],
             ),
             (
                 "/api/native/workspace/skills/catalog",
-                [("projects.listSkillsForSettings", {
+                [("agents.listSkillsForSettings", {
                     "accountId": ACCOUNT_ID, "projectId": None,
                 }, False)],
             ),
             (
                 "/api/native/workspace/skills/personal/sample",
                 [
-                    ("projects.listSkillsForSettings", {
+                    ("agents.listSkillsForSettings", {
                         "accountId": ACCOUNT_ID, "projectId": None,
                     }, False),
-                    ("projects.readSkillFile", {
+                    ("agents.readSkillFile", {
                         "accountId": ACCOUNT_ID,
                         "projectId": None,
                         "skillPath": "personal/sample/SKILL.md",
@@ -304,7 +304,7 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
                 "prompt": "Check status",
                 "rrule": "FREQ=DAILY",
                 "environment": "device",
-                "attachment": {"type": "standalone"},
+                "type": "standalone",
                 "sessionConfig": {
                     "model": self.settings["defaultModel"],
                     "permissionMode": "default",
@@ -416,7 +416,7 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
             (
                 "POST", "/api/native/workspace/skills",
                 {"name": "mine", "description": "Mine", "body": "Body"},
-                "projects.createSkill",
+                "agents.createSkill",
                 {
                     "projectId": None, "name": "mine", "description": "Mine", "body": "Body",
                     "enabled": True, "keywords": [], "urlPatterns": [],
@@ -425,27 +425,27 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
             (
                 "POST", "/api/native/workspace/skills/import",
                 {"projectId": "project-one", "sourcePath": "  /tmp/skill  "},
-                "projects.importSkillFolder",
+                "agents.importSkillFolder",
                 {"projectId": "project-one", "sourcePath": "/tmp/skill"},
             ),
             (
                 "POST", "/api/native/workspace/skills/personal/sample/copy",
-                {"projectId": "project-one"}, "projects.copySkillForCustomization",
+                {"projectId": "project-one"}, "agents.copySkillForCustomization",
                 {"projectId": "project-one", "skillPath": "personal/sample"},
             ),
             (
                 "PATCH", "/api/native/workspace/skills/personal/sample",
-                {"projectId": "project-one", "enabled": False}, "projects.setSkillEnabled",
+                {"projectId": "project-one", "enabled": False}, "agents.setSkillEnabled",
                 {"projectId": "project-one", "skillPath": "personal/sample", "enabled": False},
             ),
             (
                 "PATCH", "/api/native/workspace/skills/personal/sample",
-                {"agents": ["aside", "codex"]}, "projects.setSkillAgents",
+                {"agents": ["aside", "codex"]}, "agents.setSkillAgents",
                 {"projectId": None, "skillPath": "personal/sample", "agents": ["aside", "codex"]},
             ),
             (
                 "DELETE", "/api/native/workspace/skills/personal/sample?project_id=project-one", None,
-                "projects.deleteSkill",
+                "agents.deleteSkill",
                 {"projectId": "project-one", "skillPath": "personal/sample"},
             ),
         ]
@@ -473,10 +473,10 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
             )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(calls, [
-            ("projects.listSkillsForSettings", {
+            ("agents.listSkillsForSettings", {
                 "accountId": ACCOUNT_ID, "projectId": None,
             }, False),
-            ("projects.updateSkill", {
+            ("agents.updateSkill", {
                 "accountId": ACCOUNT_ID,
                 "skillPath": "personal/sample",
                 **full,

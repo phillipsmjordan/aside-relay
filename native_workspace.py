@@ -127,7 +127,7 @@ async def workspace():
     procedures = {
         "projects": ("projects.list", {}),
         "routines": ("routines.list", {}),
-        "skills": ("projects.listSkillsForSettings", {"projectId": None}),
+        "skills": ("agents.listSkillsForSettings", {"projectId": None}),
         "providers": ("models.listSettingsInventory", {}),
         "account": ("accounts.get", {}),
         "devices": ("accounts.auth.devices", {}),
@@ -275,14 +275,16 @@ async def list_routines(project_id: str | None = Query(default=None)):
 @router.post("/routines")
 async def create_routine(payload: dict):
     value = _input(payload, {
-        "name", "prompt", "rrule", "projectId", "attachment", "environment",
-        "browserBinding", "sessionConfig", "deviceId",
+        "name", "prompt", "rrule", "projectId", "type", "environment",
+        "browserBinding", "sessionConfig", "parentSessionId",
     }, required={"name", "prompt", "rrule"})
     value["name"] = _text(value["name"], "routine name", maximum=160)
     value["prompt"] = _text(value["prompt"], "routine prompt", maximum=100_000)
     settings = await _settings()
     value.setdefault("environment", "device")
-    value.setdefault("attachment", {"type": "standalone"})
+    # Aside 2.0 replaced the 1.x `attachment: {type}` object with a top-level type, and it
+    # rejects any key it does not know (so `attachment` and `deviceId` are never sent).
+    value.setdefault("type", "standalone")
     value.setdefault("sessionConfig", {
         "model": settings.get("defaultModel"),
         "permissionMode": settings.get("defaultPermissionMode"),
@@ -444,7 +446,7 @@ async def clear_context_history(payload: dict):
 
 @router.get("/skills")
 async def list_skills(project_id: str | None = Query(default=None)):
-    return await _call("projects.listSkillsForSettings", {"projectId": project_id})
+    return await _call("agents.listSkillsForSettings", {"projectId": project_id})
 
 
 def _skill_is_hidden(skill: dict) -> bool:
@@ -460,7 +462,7 @@ def _skill_is_hidden(skill: dict) -> bool:
 
 @router.get("/skills/catalog")
 async def skill_catalog(project_id: str | None = Query(default=None)):
-    skills = await _call("projects.listSkillsForSettings", {"projectId": project_id})
+    skills = await _call("agents.listSkillsForSettings", {"projectId": project_id})
     visible = [skill for skill in skills if skill.get("group") == "user" or not _skill_is_hidden(skill)]
     groups = {"personal": [], "builtin": [], "system": [], "passwordManager": []}
     for skill in visible:
@@ -479,7 +481,7 @@ async def skill_catalog(project_id: str | None = Query(default=None)):
 
 
 async def _skill(skill_path: str, project_id: str | None) -> dict:
-    skills = await _call("projects.listSkillsForSettings", {"projectId": project_id})
+    skills = await _call("agents.listSkillsForSettings", {"projectId": project_id})
     skill = next((item for item in skills if item.get("path") == skill_path), None)
     if not isinstance(skill, dict):
         raise HTTPException(404, "Skill not found.")
@@ -492,7 +494,7 @@ async def get_skill(skill_path: str, project_id: str | None = Query(default=None
     definition_path = skill.get("definitionPath")
     if not isinstance(definition_path, str) or not definition_path:
         raise HTTPException(404, "Skill definition not found.")
-    definition = await _call("projects.readSkillFile", {
+    definition = await _call("agents.readSkillFile", {
         "projectId": project_id,
         "skillPath": definition_path,
     })
@@ -519,13 +521,13 @@ async def create_skill(payload: dict):
     value.setdefault("enabled", True)
     value.setdefault("keywords", [])
     value.setdefault("urlPatterns", [])
-    return await _call("projects.createSkill", value, mutation=True)
+    return await _call("agents.createSkill", value, mutation=True)
 
 
 @router.post("/skills/import")
 async def import_skill(payload: dict):
     value = _input(payload, {"projectId", "sourcePath"}, required={"sourcePath"})
-    return await _call("projects.importSkillFolder", {
+    return await _call("agents.importSkillFolder", {
         "projectId": value.get("projectId"),
         "sourcePath": _text(value["sourcePath"], "skill folder", maximum=4096),
     }, mutation=True)
@@ -534,7 +536,7 @@ async def import_skill(payload: dict):
 @router.post("/skills/{skill_path:path}/copy")
 async def copy_skill_for_customization(skill_path: str, payload: dict):
     value = _input(payload, {"projectId"})
-    return await _call("projects.copySkillForCustomization", {
+    return await _call("agents.copySkillForCustomization", {
         "projectId": value.get("projectId"),
         "skillPath": skill_path,
     }, mutation=True)
@@ -549,13 +551,13 @@ async def update_skill(skill_path: str, payload: dict):
     if not value:
         raise HTTPException(400, "No skill changes supplied.")
     if set(value) == {"enabled"}:
-        return await _call("projects.setSkillEnabled", {
+        return await _call("agents.setSkillEnabled", {
             "projectId": project_id,
             "skillPath": skill_path,
             "enabled": value["enabled"],
         }, mutation=True)
     if set(value) == {"agents"}:
-        return await _call("projects.setSkillAgents", {
+        return await _call("agents.setSkillAgents", {
             "projectId": project_id,
             "skillPath": skill_path,
             "agents": value["agents"],
@@ -567,7 +569,7 @@ async def update_skill(skill_path: str, payload: dict):
     required = {"name", "description", "body", "enabled", "keywords", "urlPatterns"}
     if set(value) != required:
         raise HTTPException(400, "Editing a skill requires its complete definition.")
-    return await _call("projects.updateSkill", {
+    return await _call("agents.updateSkill", {
         "projectId": project_id,
         "skillPath": skill_path,
         **value,
@@ -576,7 +578,7 @@ async def update_skill(skill_path: str, payload: dict):
 
 @router.delete("/skills/{skill_path:path}")
 async def delete_skill(skill_path: str, project_id: str | None = Query(default=None)):
-    return await _call("projects.deleteSkill", {
+    return await _call("agents.deleteSkill", {
         "projectId": project_id,
         "skillPath": skill_path,
     }, mutation=True)
