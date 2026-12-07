@@ -206,3 +206,31 @@ class BaysideTranscriptTests(support.IsolatedBackendTest):
         self.assertEqual(bayside.events(f"{SESSION_ID}/child"), [])
         self.assertIsNone(bayside.image("../../etc/passwd"))
         self.assertEqual(base64.b64decode(bayside.image(MEDIA_KEY)), PNG)
+
+
+class StoreCacheLimitTests(support.IsolatedBackendTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(bayside, "DB", self.root / "bayside.sqlite"))
+        self.enterContext(patch.object(sessions, "_store_cache", {}))
+        self.enterContext(patch("sessions.session_dir", return_value=None))
+
+    async def test_reading_past_the_cache_cap_evicts_the_oldest_chat(self):
+        limit = sessions._STORE_CACHE_MAX
+        connection = sqlite3.connect(bayside.DB)
+        with connection:
+            connection.executescript(SCHEMA)
+            for n in range(limit + 3):
+                connection.executemany("INSERT INTO bayside_events VALUES (?,?,?,?,?,?)", chat_events(f"TESTSESS{n:07d}"))
+        connection.close()
+
+        for n in range(limit + 3):
+            await asyncio.to_thread(sessions.read_messages, f"TESTSESS{n:07d}")
+
+        self.assertEqual(len(sessions._store_cache), limit)
+        self.assertNotIn("TESTSESS0000000", sessions._store_cache)          # oldest, never re-read
+        self.assertIn(f"TESTSESS{limit + 2:07d}", sessions._store_cache)    # newest
+        # Every chat still reads correctly, cached or not, after the eviction.
+        for n in (0, 7, limit + 2):
+            messages, offset = sessions.read_messages(f"TESTSESS{n:07d}")
+            self.assertEqual((len(messages), offset), (8, 11))

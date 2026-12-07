@@ -583,7 +583,12 @@ async def api_delete_session(session_id: str):
 
 @app.get("/api/sessions/{session_id}/messages", dependencies=[Auth])
 async def api_messages(session_id: str, tail: int = Query(400, ge=1, le=5000)):
-    msgs, offset = sessions.read_messages(session_id, tail=tail)
+    try:
+        msgs, offset = sessions.read_messages(session_id, tail=tail)
+    except Exception:
+        # A failed read must never be an unlogged 500: the chat shows an error and the log says why.
+        log.exception("message read failed session=%s", session_id)
+        raise HTTPException(502, "Could not load this conversation. Try again.")
     return {
         "sessionId": session_id,
         "messages": msgs,

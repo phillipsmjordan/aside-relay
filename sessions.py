@@ -366,8 +366,10 @@ _STORE_CACHE_MAX = 12
 def _cache_keep(session_id: str, last_seq: int, next_seq: int, messages: list[dict]) -> None:
     _store_cache.pop(session_id, None)
     _store_cache[session_id] = (last_seq, next_seq, messages)
+    # Re-inserting above makes the first key the least recently used one. A plain dict's
+    # popitem() takes no "last" argument (that raised once the 13th chat was cached).
     while len(_store_cache) > _STORE_CACHE_MAX:
-        _store_cache.popitem(last=False)
+        del _store_cache[next(iter(_store_cache))]
 
 
 def _read_store(session_id: str, *, tail: int | None) -> tuple[list[dict], int]:
