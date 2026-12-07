@@ -64,6 +64,9 @@ class _StripQuery(logging.Filter):
 
 
 logging.getLogger("uvicorn.access").addFilter(_StripQuery())
+# Every daemon poll and every proxied request logs an INFO line here; at the relay's poll rate
+# that grew bridge.err.log past 1 GB in a week. Warnings and errors still get through.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger(config.APP_NAME)
 
 STARTED_AT = time.time()
@@ -1635,7 +1638,25 @@ async def spa_shell(path: str):
     return await web_index()
 
 
+def _raise_open_file_limit() -> None:
+    """Lift the soft cap on open files when the hard cap allows.
+
+    launchd starts this job with a soft cap of 256 open files, and the bridge ran into it on
+    2026-12-04 (socket.accept: Too many open files).
+    """
+    import resource
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        target = 4096 if hard == resource.RLIM_INFINITY else min(4096, hard)
+        if soft < target:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        log.info("open-file limit soft=%s hard=%s", *resource.getrlimit(resource.RLIMIT_NOFILE))
+    except (ImportError, ValueError, OSError):
+        log.warning("could not raise the open-file limit", exc_info=True)
+
+
 if __name__ == "__main__":
     import uvicorn
+    _raise_open_file_limit()
     uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info",
                 ws_ping_interval=None, ws_ping_timeout=None)
