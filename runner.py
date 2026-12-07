@@ -442,13 +442,29 @@ async def _native_model(*, model: str | None, effort: str | None,
     supports_fast = selected.get("supportsFastMode") is True
     if speed not in (None, "default", "fast"):
         raise ValueError("The selected model speed is invalid")
-    fast_mode = speed == "fast" if speed is not None else bool(current.get("fastMode"))
-    return {
-        "provider": selected_provider,
-        "modelId": selected_model,
-        "thinkingLevel": thinking_level,
-        "fastMode": fast_mode and supports_fast,
-    }
+    if speed is not None:
+        fast_mode = speed == "fast"
+    elif "fastMode" in current:
+        fast_mode = bool(current["fastMode"])
+    else:
+        fast_mode = current.get("speed") == "fast"
+    fast_mode = fast_mode and supports_fast
+    model = {"provider": selected_provider, "modelId": selected_model,
+             "thinkingLevel": thinking_level}
+    if "fastMode" not in current:
+        # Aside 2.0 keeps a speed ("standard"/"fast"/...) where 1.x kept a flag. Keep what the
+        # chat had (ultrafast stays); fast drops off when the model can't do it.
+        wanted = current.get("speed")
+        if wanted not in ("standard", "fast", "ultrafast"):
+            wanted = "standard"
+        if speed == "fast":
+            wanted = "fast"
+        elif speed == "default":
+            wanted = "standard"
+        model["speed"] = "fast" if fast_mode else "standard" if wanted == "fast" else wanted
+    else:
+        model["fastMode"] = fast_mode
+    return model
 
 
 async def _native_permission(permission: str | None) -> str:

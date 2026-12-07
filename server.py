@@ -157,6 +157,23 @@ async def api_update_session(session_id: str, payload: dict):
             raise HTTPException(502, "Could not update the conversation.")
 
 
+def _model_for_app(value: object) -> dict:
+    """The model config the web app reads.
+
+    The app requires a fastMode flag, but Aside 2.0 reports a speed ("standard"/"fast"/...)
+    where 1.x sent that flag, and the app rejects a config without it.
+    """
+    model = dict(value) if isinstance(value, dict) else {}
+    if not isinstance(model.get("fastMode"), bool):
+        model["fastMode"] = model.get("speed") == "fast"
+    return model
+
+
+def _stores_speed(current: object) -> bool:
+    """True when Aside keeps this chat's speed as a string (2.0) instead of a flag (1.x)."""
+    return isinstance(current, dict) and "fastMode" not in current and "speed" in current
+
+
 @app.get("/api/models", dependencies=[Auth])
 async def api_models(session_id: str | None = None):
     try:
@@ -171,7 +188,7 @@ async def api_models(session_id: str | None = None):
         return {"items": [{"id": model["id"], "name": model["name"], "provider": model["provider"],
                            "thinkingLevels": model["availableThinkingLevels"],
                            "supportsFastMode": model["supportsFastMode"]} for model in available],
-                "current": current}
+                "current": _model_for_app(current)}
     except HTTPException:
         raise
     except Exception:
@@ -222,14 +239,21 @@ async def api_select_model(session_id: str, payload: dict):
                 raise HTTPException(404, "unknown session")
             session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
             current = session["model"]
+            was_fast = (current.get("speed") == "fast" if _stores_speed(current)
+                        else bool(current.get("fastMode")))
+            fast = bool(was_fast and selected["supportsFastMode"])
             model = {"provider": selected["provider"], "modelId": selected["id"],
                      "thinkingLevel": thinking_level if thinking_level is not None
                          else current["thinkingLevel"] if current["thinkingLevel"] in levels
-                         else "high" if "high" in levels else levels[0],
-                     "fastMode": bool(current["fastMode"] and selected["supportsFastMode"])}
+                         else "high" if "high" in levels else levels[0]}
+            if _stores_speed(current):
+                # Keep what the chat had (ultrafast stays); fast drops off when the new model can't do it.
+                model["speed"] = "fast" if fast else "standard" if current.get("speed") == "fast" else current["speed"]
+            else:
+                model["fastMode"] = fast
             updated = await daemon.call("sessions.update", {"accountId": ACCOUNT_ID,
                 "sessionId": session_id, "model": model}, mutation=True)
-        return updated["model"]
+        return _model_for_app(updated["model"])
     except HTTPException:
         raise
     except Exception:
