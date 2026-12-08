@@ -26,6 +26,7 @@ import { Dialog, DialogDescription } from './Dialog';
 import { DraftCard } from './DraftCard';
 import { DRAFT_LANGUAGES, parseDraft } from './drafts';
 import { ReadAloudButton } from './VoiceMode';
+import { formatFullTime, formatMessageTime, toMillis } from './timestamps';
 
 const markdownPlugins = [remarkGfm];
 const highlightPlugins = [rehypeHighlight];
@@ -38,6 +39,13 @@ const messageListComponents = { Footer: function ChatBottomSpace() { return <div
 
 export function messageText(message: ChatMessage) {
   return message.blocks.filter(block => block.type === 'text').map(block => block.text).join('\n');
+}
+
+function MessageTime({ ts, isUser }: { ts?: number; isUser?: boolean }) {
+  const label = formatMessageTime(ts);
+  if (!label) return null;
+  const ms = toMillis(ts);
+  return <time {...stylex.props(styles.timestamp, isUser && styles.userTimestamp)} dateTime={new Date(ms!).toISOString()} title={formatFullTime(ts)}>{label}</time>;
 }
 
 function textContent(node: ReactNode): string {
@@ -214,7 +222,7 @@ export function Messages({ chat, listRef, onAtBottomChange, notify, onZoom, onOp
   function renderGroup(group: typeof groups[number]) {
     if (group.kind === 'activity') return <Activity messages={group.messages} results={results} onZoom={onZoom} expanded={expanded} onExpandedChange={changeExpanded} onOpenSession={onOpenSession} agentIds={agentIds} />;
     if (group.kind === 'pending') return <article aria-label="Sending message" {...stylex.props(styles.message, styles.user)}>{chat.pendingAttachments.map(attachment => attachment.mime.startsWith('image/') ? <img key={attachment.id} src={attachment.url} alt={attachment.name} {...stylex.props(styles.image)} /> : <a key={attachment.id} href={attachment.url} target="_blank" rel="noopener noreferrer" {...stylex.props(styles.fileAttachment)}><FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /><span>{attachment.name}</span></a>)}<div {...stylex.props(styles.userText)}>{pendingPrompt}</div></article>;
-    if (group.kind === 'live' && liveAssistant) return <article data-message-id={liveAssistant.streamId} data-message-role="assistant" data-selectable={selectableId === liveAssistant.streamId} tabIndex={0} aria-haspopup="menu" aria-keyshortcuts="Shift+F10" aria-label="Response" aria-busy={!liveAssistant.done} data-streaming={!liveAssistant.done} {...stylex.props(styles.message)}><ResponseMarkdown text={formatCitations({ text: shown(extractSpeak(liveAssistant.text).display), sources, isStreaming: !liveAssistant.done })} sessionId={chat.sessionId} isStreaming={!liveAssistant.done} notify={notify} onZoom={onZoom} onAction={liveAssistant.done ? onDraftAction : undefined} /></article>;
+    if (group.kind === 'live' && liveAssistant) return <article data-message-id={liveAssistant.streamId} data-message-role="assistant" data-selectable={selectableId === liveAssistant.streamId} tabIndex={0} aria-haspopup="menu" aria-keyshortcuts="Shift+F10" aria-label="Response" aria-busy={!liveAssistant.done} data-streaming={!liveAssistant.done} {...stylex.props(styles.message)}><ResponseMarkdown text={formatCitations({ text: shown(extractSpeak(liveAssistant.text).display), sources, isStreaming: !liveAssistant.done })} sessionId={chat.sessionId} isStreaming={!liveAssistant.done} notify={notify} onZoom={onZoom} onAction={liveAssistant.done ? onDraftAction : undefined} /><MessageTime ts={liveAssistant.messageTs} /></article>;
     if (group.kind === 'working') return <div role="status" aria-label="Working" {...stylex.props(styles.working)}><motion.span {...stylex.props(styles.pulse)} animate={{ opacity: shouldReduceMotion ? 1 : [.4, 1, .4] }} transition={{ duration: 1.2, repeat: shouldReduceMotion ? 0 : Infinity }} />Working…</div>;
     if (group.kind === 'waiting') return <div role="status" aria-label="Waiting for your answer" {...stylex.props(styles.working)}>Waiting for your answer…</div>;
     if (group.kind === 'queue') {
@@ -233,6 +241,7 @@ export function Messages({ chat, listRef, onAtBottomChange, notify, onZoom, onOp
       {attachments.map(attachment => /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.src) ? <button key={attachment.src} {...stylex.props(styles.imageButton)} onClick={() => onZoom(attachment.src)}><img src={attachment.src} alt={attachment.name} {...stylex.props(styles.image)} /></button> : <a key={attachment.src} href={attachment.src} target="_blank" rel="noopener noreferrer" {...stylex.props(styles.fileAttachment)}><FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /><span>{attachment.name}</span></a>)}
       {message.role === 'user' ? <div {...stylex.props(styles.userText)}>{isReminder && <><Brain size={15} strokeWidth={ICON_STROKE} aria-hidden="true" /> </>}{text}</div> : <ResponseMarkdown text={text} sessionId={chat.sessionId} notify={notify} onZoom={onZoom} onAction={!liveAssistant?.text && message.seq === lastConversationMessage?.seq ? onDraftAction : undefined} />}
       {message.blocks.filter(block => block.type === 'image').map((block, index) => block.type === 'image' ? <button key={index} {...stylex.props(styles.imageButton)} onClick={() => onZoom('/api/media/' + block.mediaId)}><img src={'/api/media/' + block.mediaId} alt="Attachment" loading="lazy" {...stylex.props(styles.image)} /></button> : undefined)}
+      <MessageTime ts={message.ts} isUser={message.role === 'user'} />
       {message.role === 'assistant' && turnEnds.has(message.seq) && <div {...stylex.props(styles.replyActions)}><ReadAloudButton id={String(message.seq)} text={raw} /></div>}
     </article>;
   }
@@ -281,6 +290,8 @@ const styles = stylex.create({
   image: { display: 'block', width: '100%', height: 'clamp(160px, 52vw, 320px)', objectFit: 'contain', borderRadius: 16 },
   diagram: { height: PREVIEW_HEIGHT, margin: 0, padding: 16, overflow: 'auto', maxWidth: '100%', backgroundColor: tokens.mediaWhite },
   replyActions: { display: 'flex', alignItems: 'center', marginTop: 2, marginLeft: -8 },
+  timestamp: { display: 'block', marginTop: 4, fontSize: '0.6875rem', lineHeight: 1.3, color: tokens.muted, fontVariantNumeric: 'tabular-nums' },
+  userTimestamp: { textAlign: 'right' },
   working: { display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.875rem', color: tokens.muted, paddingTop: 2 },
   pulse: { display: 'inline-block', width: 8, height: 8, backgroundColor: tokens.text, borderRadius: '50%' },
 });
