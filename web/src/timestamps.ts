@@ -1,9 +1,8 @@
 // Message timestamps, kept free of browser APIs so it can be unit tested in Node.
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-const monthDay = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEKDAYS = ['Su.', 'Mo.', 'Tu.', 'We.', 'Th.', 'Fr.', 'Sa.'];
 
 /** Aside stamps messages in epoch milliseconds; anything smaller is read as seconds. */
 export function toMillis(ts: unknown): number | undefined {
@@ -12,21 +11,19 @@ export function toMillis(ts: unknown): number | undefined {
   return Number.isNaN(new Date(ms).getTime()) ? undefined : ms;
 }
 
-function startOfDay(date: Date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
-/** Short label for a message: the time today, "Yesterday 2:41 PM", or "Dec 7, 2:41 PM". */
-export function formatMessageTime(ts: unknown, now: Date = new Date()): string {
+/** The short date on its own, the way Jordan reads it: "Tu. 12/8/2026". */
+export function formatShortDate(ts: unknown): string {
   const ms = toMillis(ts);
   if (ms === undefined) return '';
   const date = new Date(ms);
-  const time = clock.format(date);
-  const days = Math.round((startOfDay(now) - startOfDay(date)) / DAY_MS);
-  if (days === 0) return time;
-  if (days === 1) return `Yesterday ${time}`;
-  const day = monthDay.format(date);
-  return date.getFullYear() === now.getFullYear() ? `${day}, ${time}` : `${day}, ${date.getFullYear()}, ${time}`;
+  return `${WEEKDAYS[date.getDay()]} ${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
+}
+
+/** Label for a message: the short date, then the clock time, e.g. "Tu. 12/8/2026 2:41 PM". */
+export function formatMessageTime(ts: unknown): string {
+  const ms = toMillis(ts);
+  if (ms === undefined) return '';
+  return `${formatShortDate(ms)} ${clock.format(new Date(ms))}`;
 }
 
 /** The whole date and time, for the tooltip and the screen reader. */
