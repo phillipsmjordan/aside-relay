@@ -169,6 +169,66 @@ class BaysideTranscriptTests(support.IsolatedBackendTest):
 
         self.assertEqual((pending[0]["role"], pending[0]["seq"]), ("system", 0))
 
+    def queued_then_steered(self, first_seq):
+        """What Aside logs when a follow-up sent mid-run is queued and the relay then steers it."""
+        return [
+            event(SESSION_ID, first_seq, "input", {"kind": "input", "mode": "followUp", "requestId": "q1",
+                                                  "message": line("user", "add the misses")}),
+            event(SESSION_ID, first_seq + 1, "cancel", {"kind": "cancel", "requestId": "q1"}),
+            event(SESSION_ID, first_seq + 2, "input", {"kind": "input", "mode": "steer", "requestId": "s1",
+                                                      "message": line("user", "add the misses")}),
+            event(SESSION_ID, first_seq + 3, "place", {"kind": "place", "turnId": "t2", "requestId": "s1",
+                                                      "inputSeq": first_seq + 2}),
+        ]
+
+    async def test_a_queued_follow_up_that_was_steered_shows_once(self):
+        self.build_store(chat_events() + self.queued_then_steered(12))
+
+        messages, _offset = sessions.read_messages(SESSION_ID)
+
+        texts = [m["blocks"][0]["text"] for m in messages if m["role"] == "user"]
+        self.assertEqual(texts.count("add the misses"), 1)
+
+    async def test_a_queued_follow_up_shows_when_its_turn_starts(self):
+        self.build_store(chat_events() + [
+            event(SESSION_ID, 12, "input", {"kind": "input", "mode": "followUp", "requestId": "q2",
+                                            "message": line("user", "queued one")}),
+        ])
+        snapshot, offset = sessions.read_messages(SESSION_ID)
+        self.assertNotIn("queued one", [m["blocks"][0]["text"] for m in snapshot if m["role"] == "user"])
+
+        self.add_events([
+            event(SESSION_ID, 13, "turnStart", {"kind": "turnStart", "turnId": "t3", "requestId": "q2"}),
+            event(SESSION_ID, 14, "message", {"kind": "message", "turnId": "t3", "message": {
+                "role": "assistant", "timestamp": 1_700_000_000_004,
+                "content": [{"type": "text", "text": "answer to queued"}]}}),
+        ])
+        sessions._store_cache.clear()      # the live tail must find the waiting line on its own
+        with patch.object(sessions.config, "JSONL_POLL_SEC", 0.001):
+            stream = sessions.tail_messages(SESSION_ID, offset, snapshot[-1]["seq"] + 1)
+            live = [await asyncio.wait_for(anext(stream), 1), await asyncio.wait_for(anext(stream), 1)]
+            await stream.aclose()
+        reloaded, _ = sessions.read_messages(SESSION_ID)
+
+        self.assertEqual([(m["role"], m["blocks"][0]["text"]) for m in live],
+                         [("user", "queued one"), ("assistant", "answer to queued")])
+        self.assertEqual([m["seq"] for m in live], [m["seq"] for m in reloaded[-2:]])
+
+    async def test_a_cancel_arriving_on_a_later_poll_still_hides_the_queued_line(self):
+        steered = self.queued_then_steered(12)
+        self.build_store(chat_events() + steered[:1])
+        snapshot, offset = sessions.read_messages(SESSION_ID)
+        self.add_events(steered[1:])
+
+        with patch.object(sessions.config, "JSONL_POLL_SEC", 0.001):
+            stream = sessions.tail_messages(SESSION_ID, offset, snapshot[-1]["seq"] + 1)
+            live = await asyncio.wait_for(anext(stream), 1)
+            await stream.aclose()
+        reloaded, _ = sessions.read_messages(SESSION_ID)
+
+        self.assertEqual(live["blocks"][0]["text"], "add the misses")
+        self.assertEqual([m["blocks"][0]["text"] for m in reloaded if m["role"] == "user"].count("add the misses"), 1)
+
     async def test_missing_image_blob_leaves_a_placeholder(self):
         self.build_store(chat_events())      # no blob row
 

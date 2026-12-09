@@ -321,16 +321,39 @@ def _event_objects(kind: str, body: dict) -> list[dict]:
     return []
 
 
-def _messages_from_events(rows: list[tuple[int, str, dict]], index: int) -> tuple[list[dict], int]:
-    """Normalize events, numbering line objects from `index` the way file lines were numbered."""
+# A follow-up sent while a chat is working is logged as an `input` (mode followUp) the moment
+# it is queued. It is only part of the conversation once its own turn starts (`turnStart` with
+# the same requestId); a queued one that is edited, removed or turned into a steer gets a
+# `cancel` instead, and the steer is logged as a second input. Showing queued inputs at once
+# put the line in the chat twice, so they wait here: requestId -> the line objects.
+Pending = dict[str, list[dict]]
+
+
+def _messages_from_events(rows: list[tuple[int, str, dict]], index: int,
+                          pending: Pending | None = None) -> tuple[list[dict], int, Pending]:
+    """Normalize events, numbering line objects from `index` the way file lines were numbered.
+
+    `pending` carries queued follow-ups not yet started or cancelled; it is copied, not mutated.
+    """
+    pending = dict(pending or {})
     messages: list[dict] = []
     for _seq, kind, body in rows:
-        for obj in _event_objects(kind, body):
+        request_id = body.get("requestId")
+        if kind == "input" and body.get("mode") == "followUp" and isinstance(request_id, str):
+            pending[request_id] = _event_objects(kind, body)
+            continue
+        if kind == "cancel":
+            pending.pop(request_id, None)
+            continue
+        objects = _event_objects(kind, body)
+        if kind == "turnStart" and request_id in pending:
+            objects = pending.pop(request_id)
+        for obj in objects:
             message = normalize(obj, index)
             index += 1
             if message:
                 messages.append(message)
-    return messages, index
+    return messages, index, pending
 
 
 def _resolve_images(messages: list[dict]) -> None:
@@ -359,13 +382,14 @@ def _resolve_images(messages: list[dict]) -> None:
 # Parsed transcripts per chat, so a resubscribe or a push does not re-parse a long one:
 # session -> (last event seq, next message seq, messages). Entries are replaced, never mutated
 # in place, because read_messages also runs on worker threads.
-_store_cache: dict[str, tuple[int, int, list[dict]]] = {}
+_store_cache: dict[str, tuple[int, int, list[dict], Pending]] = {}
 _STORE_CACHE_MAX = 12
 
 
-def _cache_keep(session_id: str, last_seq: int, next_seq: int, messages: list[dict]) -> None:
+def _cache_keep(session_id: str, last_seq: int, next_seq: int, messages: list[dict],
+                pending: Pending) -> None:
     _store_cache.pop(session_id, None)
-    _store_cache[session_id] = (last_seq, next_seq, messages)
+    _store_cache[session_id] = (last_seq, next_seq, messages, pending)
     # Re-inserting above makes the first key the least recently used one. A plain dict's
     # popitem() takes no "last" argument (that raised once the 13th chat was cached).
     while len(_store_cache) > _STORE_CACHE_MAX:
@@ -377,32 +401,43 @@ def _read_store(session_id: str, *, tail: int | None) -> tuple[list[dict], int]:
     cached = _store_cache.pop(session_id, None)
     if cached is None:
         rows = bayside.events(session_id)
-        messages, next_seq = _messages_from_events(rows, 0)
+        messages, next_seq, pending = _messages_from_events(rows, 0)
         last_seq = rows[-1][0] if rows else 0
     else:
-        last_seq, next_seq, messages = cached
+        last_seq, next_seq, messages, pending = cached
         rows = bayside.events(session_id, last_seq)
         if rows:
-            fresh, next_seq = _messages_from_events(rows, next_seq)
+            fresh, next_seq, pending = _messages_from_events(rows, next_seq, pending)
             messages = messages + fresh
             last_seq = rows[-1][0]
-    _cache_keep(session_id, last_seq, next_seq, messages)
+    _cache_keep(session_id, last_seq, next_seq, messages, pending)
     window = messages[-tail:] if tail else messages
     _resolve_images(window)
     return window, last_seq
 
 
+def _pending_at(session_id: str, offset: int) -> Pending:
+    """Queued follow-ups still waiting as of event `offset`, so a tail started there can show them
+    when their turn starts."""
+    cached = _store_cache.get(session_id)
+    if cached and cached[0] == offset:
+        return cached[3]
+    rows = [row for row in bayside.events(session_id) if row[0] <= offset]
+    return _messages_from_events(rows, 0)[2]
+
+
 async def _tail_store(session_id: str, start_offset: int, start_seq: int) -> AsyncIterator[dict]:
     """Yield each message the store gains after `start_offset` (an event seq)."""
     offset, index = start_offset, start_seq
+    pending = await asyncio.to_thread(_pending_at, session_id, offset)
     while True:
         rows = await asyncio.to_thread(bayside.events, session_id, offset)
         if rows:
-            fresh, index = _messages_from_events(rows, index)
+            fresh, index, pending = _messages_from_events(rows, index, pending)
             _resolve_images(fresh)
             cached = _store_cache.get(session_id)
             if cached and cached[0] == offset:      # saves a later full read from parsing these again
-                _cache_keep(session_id, rows[-1][0], index, cached[2] + fresh)
+                _cache_keep(session_id, rows[-1][0], index, cached[2] + fresh, pending)
             offset = rows[-1][0]
             for message in fresh:
                 yield message
